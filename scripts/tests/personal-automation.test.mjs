@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { mergeUpstream } from "../sync-personal-upstream.mjs";
+import { fetchUpstream, mergeUpstream, upstreamUrl } from "../sync-personal-upstream.mjs";
 import { releaseIdentity, verifyAssets, latestManifest, resolveUpstreamNotes, personalReleaseNotes } from "../personal-release.mjs";
 
 function fixture() {
@@ -37,6 +37,50 @@ function fixture() {
   };
   return { root, git, write, upstream, commit };
 }
+
+test("unconfigured upstream fetches main from the fixed upstream repository", () => {
+  const sha = "a".repeat(40);
+  for (const requested of ["", undefined]) {
+    const calls = [];
+    const fetched = fetchUpstream("/unused", requested, (...args) => {
+      calls.push(args);
+      return args[0] === "rev-parse" ? sha : "";
+    });
+    assert.equal(fetched, sha);
+    assert.deepEqual(calls, [
+      ["fetch", "--no-tags", upstreamUrl, "main"],
+      ["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+    ]);
+  }
+});
+
+test("manual upstream pin fetches and verifies the exact full commit SHA", () => {
+  const sha = "abcdef0123".repeat(4);
+  const calls = [];
+  const fetched = fetchUpstream("/unused", sha.toUpperCase(), (...args) => {
+    calls.push(args);
+    return args[0] === "rev-parse" ? sha : "";
+  });
+  assert.equal(fetched, sha);
+  assert.deepEqual(calls, [
+    ["fetch", "--no-tags", upstreamUrl, sha],
+    ["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+  ]);
+  assert.throws(() => fetchUpstream("/unused", sha, (...args) =>
+    args[0] === "rev-parse" ? "b".repeat(40) : ""), /does not match requested SHA/);
+});
+
+test("invalid upstream pins and ref injection fail before invoking Git", () => {
+  for (const requested of [
+    "main", "HEAD", "refs/heads/main", "a".repeat(39), "a".repeat(41),
+    "g".repeat(40), "--upload-pack=bad", "$(bad)", `${"a".repeat(40)}\nmain`,
+    ` ${"a".repeat(40)}`, `${"a".repeat(40)}\n`, null, 42,
+  ]) {
+    assert.throws(() => fetchUpstream("/unused", requested, () => {
+      assert.fail("Invalid upstream pins must fail before any Git or network operation");
+    }), /full 40-character hexadecimal commit SHA/);
+  }
+});
 
 test("merge preserves personal edits and retains both parents", () => {
   const f = fixture();

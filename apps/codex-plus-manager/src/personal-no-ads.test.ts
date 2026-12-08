@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import { appDeclarationSource, readAppSource } from "./app-source.test-helper.ts";
 
 const rendererPath = "../../../assets/inject/renderer-inject/40-backend-settings.js";
 const renderer = readFileSync(new URL(rendererPath, import.meta.url), "utf8");
@@ -17,12 +18,13 @@ function declaration(name: string) {
 test("renderer advertisement paths return empty data without network or bridge access", async () => {
   const fail = () => { throw new Error("Advertisement network access is forbidden"); };
   const context = vm.createContext({ fetch: fail, postJson: fail });
-  vm.runInContext(`let codexPlusAds = [{ title: 'stale sponsor' }]; let codexPlusAdsLoaded = false;
+  vm.runInContext(`let codexPlusAds = [{ title: 'stale sponsor' }]; let codexPlusTopAds = [{ title: 'stale featured sponsor' }]; let codexPlusAdsLoaded = false;
     ${declaration("directFetchCodexPlusAds")}
     ${declaration("fetchCodexPlusAds")}`, context);
   assert.equal(JSON.stringify(await vm.runInContext("directFetchCodexPlusAds()", context)), '{"version":1,"ads":[]}');
   await vm.runInContext("fetchCodexPlusAds()", context);
   assert.equal(vm.runInContext("codexPlusAds.length", context), 0);
+  assert.equal(vm.runInContext("codexPlusTopAds.length", context), 0);
   assert.equal(vm.runInContext("codexPlusAdsLoaded", context), true);
   assert.doesNotMatch(renderer, /https:\/\/ads\.codexpp|Ad-List[\/@]/);
 });
@@ -37,11 +39,10 @@ test("advertising navigation and UI are not rendered", () => {
 });
 
 test("manager and backend keep the personal no-ads boundary after upstream merges", () => {
-  const manager = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
-  const source = ts.createSourceFile("App.tsx", manager, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const home = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "HomeScreen");
+  const manager = readAppSource();
+  const home = appDeclarationSource("HomeScreen");
   assert.ok(home, "HomeScreen must remain inspectable");
-  assert.doesNotMatch(home.getText(source), /home-hero|home-sponsor|featuredAds|刷新推荐/);
+  assert.doesNotMatch(home, /home-hero|home-sponsor|featuredAds|刷新推荐/);
   assert.doesNotMatch(manager, /call<AdsResult>\("load_ads"\)|cx-float-hint-main/);
   const catalog = readFileSync(new URL("./GatewayProviders.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(catalog, /key: "sponsor"/);
@@ -53,13 +54,15 @@ test("manager and backend keep the personal no-ads boundary after upstream merge
 });
 
 test("in-app updates stay on the personal channel and carry the checksum to installation", () => {
-  const manager = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+  const manager = readAppSource();
   const commands = readFileSync(new URL("../src-tauri/src/commands.rs", import.meta.url), "utf8");
   const updater = readFileSync(new URL("../../../crates/codex-plus-core/src/update.rs", import.meta.url), "utf8");
   const version = readFileSync(new URL("../../../crates/codex-plus-core/src/version.rs", import.meta.url), "utf8");
   assert.match(updater, /https:\/\/github.com\/zideliu\/CodexPlusPlus\/releases\/latest\/download\/latest.json/);
   assert.doesNotMatch(updater, /BigPizzaV3/);
   assert.match(manager, /sha256: selected.sha256/);
+  assert.match(appDeclarationSource("UpdateResult"), /sha256\?: string \| null/);
+  assert.match(appDeclarationSource("AboutScreen"), /https:\/\/github\.com\/zideliu\/CodexPlusPlus\/releases/);
   assert.match(commands, /"sha256": update.sha256/);
   assert.match(version, /option_env!\("CODEX_PLUS_BUILD_VERSION"\)/);
 });

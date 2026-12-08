@@ -164,6 +164,8 @@ fn main() {
             if codex_plus_manager_lib::handle_dream_skin_url(&arg) {
                 codex_plus_manager_lib::focus_existing_manager_window();
             }
+        } else if codex_plus_manager_lib::handle_extension_install_url(&arg) {
+            codex_plus_manager_lib::focus_existing_manager_window();
         } else if codex_plus_manager_lib::handle_provider_import_url(&arg) {
             codex_plus_manager_lib::focus_existing_manager_window();
         }
@@ -273,4 +275,11 @@ mod tests {
             false
         ));
     }
+}
+
+/// 测试不许碰用户的真实目录：main 之前进家目录沙箱（见 `codex_plus_core::test_sandbox`）。
+#[cfg(test)]
+#[ctor::ctor]
+fn enter_test_sandbox() {
+    codex_plus_core::test_sandbox::enter();
 }

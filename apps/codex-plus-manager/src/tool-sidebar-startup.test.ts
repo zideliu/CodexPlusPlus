@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { it } from "node:test";
+import { readAppSource } from "./app-source.test-helper.ts";
 
-it("自用版启动不发广告请求，侧栏工具和配置仍能加载", async () => {
-  const source = await readFile(new URL("./App.tsx", import.meta.url), "utf8");
+it("自用版启动不发广告请求，侧栏工具、设置正常加载并释放隐藏窗口", async () => {
+  const source = readAppSource();
   const effect = source.slice(source.indexOf("    void refreshTools(true);"));
   const startup = effect.slice(0, effect.indexOf("  }, []);"));
   const events: string[] = [];
@@ -19,13 +19,20 @@ it("自用版启动不发广告请求，侧栏工具和配置仍能加载", asyn
     checkUpdate: noOp,
     refreshOverview: noOp,
     refreshAds: async () => { events.push("ads"); await pendingAds; },
-    refreshSettings: async () => { events.push("settings"); },
-    refreshRelay: noOp,
+    refreshSettings: async () => { events.push("settings"); return null; },
+    setupChecking: false,
+    resolveSetupAutoOpen: async () => false,
+    markSetupSeen: noOp,
+    setSetupOpen: noOp,
+    setWizardOpen: noOp,
+    setSetupChecking: noOp,
+    setSettingsFocus: noOp,
     refreshEnvConflicts: noOp,
     refreshProviderSyncTargets: noOp,
     refreshPendingProviderImport: noOp,
     refreshPendingDreamSkinCommunity: noOp,
-    releaseMainWindowWhenHidden: () => {},
+    refreshPendingExtensionInstall: noOp,
+    releaseMainWindowWhenHidden: () => { events.push("release"); },
   };
   // 仅去掉 TS 泛型，让实际启动 effect 在受控异步依赖中运行。
   new Function(...Object.keys(dependencies), startup.replace(/call<StartupResult>/g, "call"))(
@@ -36,6 +43,7 @@ it("自用版启动不发广告请求，侧栏工具和配置仍能加载", asyn
     assert.ok(!events.includes("ads"), "自用版不应发出广告请求");
     assert.ok(events.includes("tools"), "工具列表应加载");
     assert.ok(events.includes("settings"), "配置应加载");
+    assert.ok(events.includes("release"), "启动完成后按轻量模式释放隐藏窗口");
   } finally {
     releaseAds();
   }

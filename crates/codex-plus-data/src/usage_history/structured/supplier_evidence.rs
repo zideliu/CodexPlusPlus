@@ -1,6 +1,5 @@
 use super::*;
 
-const LIMIT: u64 = 32 * 1024 * 1024;
 const SOURCE: &str = "upstream-counter-bidirectional-supplier-only";
 const MAX_MODEL_DETAILS: usize = 128;
 
@@ -102,10 +101,7 @@ struct ModelBinding {
 }
 
 fn text(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value.trim() == value
-        && !value.chars().any(char::is_control)
+    !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
 }
 
 fn event_id(value: &str) -> bool {
@@ -121,7 +117,6 @@ fn session_id(value: &str) -> bool {
 
 fn supplier_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 64
         && value.as_bytes()[0].is_ascii_alphabetic()
         && value
             .bytes()
@@ -253,25 +248,22 @@ fn read_document(settings: &Path) -> anyhow::Result<Option<Document>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         other => other?,
     };
-    anyhow::ensure!(
-        metadata.is_file() && metadata.len() <= LIMIT,
-        "evidence size/type"
-    );
+    anyhow::ensure!(metadata.is_file(), "evidence type");
     let identity = observed_file_identity(&path, &metadata)?;
     let stamp = |value: &fs::Metadata| (value.len(), value.modified().ok());
-    let mut file = File::open(&path)?;
+    let file = File::open(&path)?;
     let opened = file.metadata()?;
     anyhow::ensure!(
         stamp(&opened) == stamp(&metadata)
             && codex_plus_core::codex_sqlite::opened_file_identity(&file)? == identity,
         "evidence replaced"
     );
-    let mut bytes = Vec::new();
-    (&mut file).take(LIMIT + 1).read_to_end(&mut bytes)?;
+    let mut input = BufReader::new(&file).take(metadata.len());
+    let document: Document = serde_json::from_reader(&mut input)?;
     let after = fs::symlink_metadata(&path)?;
     let opened_after = file.metadata()?;
     anyhow::ensure!(
-        bytes.len() as u64 == metadata.len()
+        input.limit() == 0
             && after.is_file()
             && stamp(&after) == stamp(&metadata)
             && stamp(&opened_after) == stamp(&metadata)
@@ -279,11 +271,8 @@ fn read_document(settings: &Path) -> anyhow::Result<Option<Document>> {
             && codex_plus_core::codex_sqlite::opened_file_identity(&file)? == identity,
         "evidence changed"
     );
-    let document: Document = serde_json::from_slice(&bytes)?;
     anyhow::ensure!(
-        document.version == 2
-            && !document.records.is_empty()
-            && document.records.len() <= MAX_EVENTS,
+        document.version == 2 && !document.records.is_empty(),
         "evidence version/count"
     );
     Ok(Some(document))
@@ -296,16 +285,18 @@ fn claim(owners: &mut HashMap<String, Option<String>>, id: &str, owner: &str) ->
         }
         return previous.as_deref() == Some(owner);
     }
-    if owners.len() >= MAX_EVENTS {
-        return false;
-    }
     owners.insert(id.to_owned(), Some(owner.to_owned()));
     true
 }
 
 impl Cache {
-    pub(super) fn supplement(&mut self, settings: &Path, snapshot: &mut Snapshot) {
-        let result = self.load(settings, snapshot);
+    pub(super) fn supplement(
+        &mut self,
+        settings: &Path,
+        snapshot: &mut Snapshot,
+        deferred_rollout_events: &HashSet<[u8; 32]>,
+    ) {
+        let result = self.load(settings, snapshot, deferred_rollout_events);
         let mut report = result.unwrap_or_else(|_| json!({"status":"rejected"}));
         report["source"] = json!(SOURCE);
         report["trustBoundary"] = json!("external-offline-record-bound");
@@ -314,7 +305,12 @@ impl Cache {
         snapshot.supplier_evidence = report;
     }
 
-    fn load(&mut self, settings: &Path, snapshot: &mut Snapshot) -> anyhow::Result<Value> {
+    fn load(
+        &mut self,
+        settings: &Path,
+        snapshot: &mut Snapshot,
+        deferred_rollout_events: &HashSet<[u8; 32]>,
+    ) -> anyhow::Result<Value> {
         let Some(document) = read_document(settings)? else {
             return Ok(json!({"status":"absent"}));
         };
@@ -324,9 +320,7 @@ impl Cache {
         let mut invalid = 0usize;
         for record in document.records {
             let id = &record.event.event_id;
-            if !event_id(id)
-                || (!self.signatures.contains_key(id) && self.signatures.len() >= MAX_EVENTS)
-            {
+            if !event_id(id) {
                 invalid += 1;
                 continue;
             }
@@ -373,6 +367,9 @@ impl Cache {
         let mut model_details = Vec::new();
         let mut matched = HashSet::new();
         for event in &mut snapshot.events {
+            if deferred_rollout_events.contains(&event.id) {
+                continue;
+            }
             let id: String = event.id.iter().map(|byte| format!("{byte:02x}")).collect();
             let Some(Some(record)) = records.get(&id) else {
                 continue;
@@ -406,11 +403,15 @@ impl Cache {
             }
             matched.insert(id.clone());
             let supplier = &record.supplier_evidence;
-            if !unknown_provider(&event.provider) && event.provider != supplier.provider {
+            let inferred = provider_inference(event.provider_source.as_deref()).is_some();
+            if !inferred
+                && !unknown_provider(&event.provider)
+                && event.provider != supplier.provider
+            {
                 conflicts += 1;
                 continue;
             }
-            if unknown_provider(&event.provider) {
+            if inferred || unknown_provider(&event.provider) {
                 event.provider.clone_from(&supplier.provider);
                 event.provider_source = Some(SOURCE.to_owned());
                 applied += 1;

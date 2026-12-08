@@ -7,6 +7,10 @@ on:
         description: Build and publish even if upstream is already merged
         type: boolean
         default: false
+      upstream_sha:
+        description: Reviewed upstream commit (full SHA; empty follows main)
+        type: string
+        default: ""
   schedule:
     # UTC 02:17 = Asia/Shanghai 10:17. GitHub schedules can be delayed.
     - cron: "17 2 * * *"
@@ -51,6 +55,7 @@ jobs:
         id: sync
         env:
           FORCE_BUILD: ${{ inputs.force_build }}
+          UPSTREAM_SHA: ${{ inputs.upstream_sha }}
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -158,7 +163,7 @@ jobs:
       - name: Repair sherpa native library cache
         run: |
           node scripts/prepare-sherpa-cache.mjs
-          cargo clean --package sherpa-onnx-sys --target "$TARGET"
+          cargo clean --package sherpa-onnx-sys --release --target "$TARGET"
       - name: Build release binaries
         run: |
           test -s apps/codex-plus-manager/dist/index.html
@@ -212,10 +217,12 @@ jobs:
         run: |
           node scripts/prepare-sherpa-cache.mjs
           cargo clean --package sherpa-onnx-sys
-      - name: Rust ad regression tests
+      - name: Rust personal regression tests
         run: |
           cargo test --locked -p codex-plus-core --test all ads::
           cargo test --locked -p codex-plus-core --test all injection_script_does_not_fetch_remote_ads
+          cargo test --locked -p codex-plus-core --test all protocol_proxy::
+          cargo test --locked -p codex-plus-core --lib protocol_proxy::
           cargo test --locked -p codex-plus-core --test all updater::
           cargo test --locked -p codex-plus-core --lib version::tests::
           cargo test --locked -p codex-plus-core --lib update::tests::

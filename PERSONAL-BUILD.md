@@ -1,6 +1,6 @@
 # Personal macOS Build
 
-Modified on 2026-11-15 for a personal, ad-free Codex++ build.
+Created on 2026-11-15 for a personal, ad-free Codex++ build; updated on 2026-12-08.
 This is an unofficial derivative of BigPizzaV3/CodexPlusPlus, not an OpenAI product.
 The original AGPL-3.0-only license and third-party notices remain in effect.
 
@@ -22,6 +22,8 @@ Every day at 02:17 UTC (10:17 Asia/Shanghai), the workflow checks upstream `main
 GitHub may delay scheduled runs. No upstream changes means no build and no new Release.
 Public repositories may have schedules disabled by GitHub after 60 days without repository activity;
 check the Actions page if automated checks stop.
+GitHub can also disable execution for a fork to reduce unused Actions compute, even while the workflow
+API reports `active`. A maintainer must acknowledge the re-enable prompt on the repository's Actions page.
 
 The workflow makes a normal merge candidate without pushing it. It regenerates derived renderer files,
 but stops on source conflicts, personal manifest changes, or changes to workflows/publication safeguards.
@@ -52,6 +54,8 @@ This copies notes at publication time; it does not continuously rewrite older Re
 1. Open the fork's Actions tab and enable workflows if GitHub prompts you.
 2. Select **Build macOS (no ads)**, then **Run workflow** on `personal-macos`.
 3. The default run checks for new upstream commits. To publish a fork-only change or intentionally rebuild the same source, select **Build and publish even if upstream is already merged**.
+   For a reviewed manual merge, set `upstream_sha` to the full upstream commit SHA to verify exactly that source.
+   Leave it empty to follow upstream `main`; scheduled runs always follow `main`.
 4. After success, download the DMG and `SHA256SUMS.txt` from the repository's Releases page.
    The run's Artifacts section also retains a ZIP for 30 days; Release assets do not have that expiry.
 

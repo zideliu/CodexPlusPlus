@@ -58,9 +58,21 @@ export function mergeUpstream(root, upstreamRef) {
   return { base, upstream, sha: git("rev-parse", "HEAD"), changed: true };
 }
 
-export function syncPersonal(root, force = false) {
-  execFileSync("git", ["fetch", "--no-tags", upstreamUrl, "main"], { cwd: root, stdio: "inherit" });
-  const result = mergeUpstream(root, "FETCH_HEAD");
+export function fetchUpstream(root, requestedSha = "", git = (...args) =>
+  execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim()) {
+  if (requestedSha !== "" && (typeof requestedSha !== "string" || requestedSha.length !== 40 || !/^[0-9a-fA-F]{40}$/.test(requestedSha))) {
+    throw new Error("Upstream SHA must be empty or a full 40-character hexadecimal commit SHA");
+  }
+  const ref = requestedSha ? requestedSha.toLowerCase() : "main";
+  git("fetch", "--no-tags", upstreamUrl, ref);
+  const upstream = git("rev-parse", "--verify", "FETCH_HEAD^{commit}");
+  if (requestedSha && upstream !== ref) throw new Error("Fetched upstream commit does not match requested SHA");
+  return upstream;
+}
+
+export function syncPersonal(root, force = false, upstreamSha = "") {
+  const upstream = fetchUpstream(root, upstreamSha);
+  const result = mergeUpstream(root, upstream);
   const { version } = JSON.parse(readFileSync(path.join(root, "apps/codex-plus-manager/package.json"), "utf8"));
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error("Invalid package version");
   const outputs = { ...result, version, should_build: force || result.changed };
@@ -74,7 +86,7 @@ export function syncPersonal(root, force = false) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    console.log(JSON.stringify(syncPersonal(process.cwd(), process.argv.includes("--force-build"))));
+    console.log(JSON.stringify(syncPersonal(process.cwd(), process.argv.includes("--force-build"), process.env.UPSTREAM_SHA || "")));
   } catch (error) {
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY,
       `## Sync stopped\n\nNo branch was pushed and no Release was created.\n\n${error.message}\n`);
