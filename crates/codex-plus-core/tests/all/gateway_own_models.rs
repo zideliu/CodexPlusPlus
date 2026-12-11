@@ -49,6 +49,8 @@ fn fixture(port: u16) -> Fixture {
             strip_responses_image_detail: None,
             strip_responses_output_encrypted_content: None,
             image_compress: None,
+            zstd_request_compression: None,
+            compaction_model: None,
             disable_tool_search: None,
             multi_agent: None,
             custom_headers: None,
@@ -355,6 +357,8 @@ fn codex_own_models_skip_a_previous_aggregate() {
             memory_relay_id: String::new(),
             memory_extract_model: String::new(),
             memory_consolidation_model: String::new(),
+            title_relay_id: String::new(),
+            title_model: String::new(),
         }],
         active_relay_id: "codex-plus-gateway".into(),
         ..BackendSettings::default()

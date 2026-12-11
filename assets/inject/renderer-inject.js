@@ -517,6 +517,8 @@
   const codexThreadScrollRestoreWindowMs = 3200;
   const codexThreadScrollRestoreDelaysMs = [0, 80, 220, 500, 1000, 1800, 2800];
   const codexThreadScrollUserIntentWindowMs = 1200;
+  // 模型回答期间不与原生输出滚动对抗：最后一次流式增量后的宽限期，超过即认为本轮已结束（issue #3611）。
+  const codexThreadScrollStreamGraceMs = 12000;
   const codexThreadScrollProgrammaticGuardVersion = "dispatcher:3";
   const codexThreadScrollRouteHooksVersion = "dispatcher:3";
   const codexThreadScrollListenerVersion = "6";
@@ -1600,6 +1602,8 @@
     "命令执行前先走权限审批流程。": "Route commands through permission approval before running.",
     "命令执行走审批": "Approve Command Execution",
     "命令输出、读文件等单次工具结果进上下文前截到多少 token。调小更省上下文，但模型可能看不到完整输出。": "Max tokens kept per tool output (command output, file reads, etc.) before entering context. Lower saves context, but the model may miss full output.",
+    "命名": "Titles",
+    "命名成员": "Title member",
     "品牌副标题": "Brand subtitle",
     "响应 MCP 工具列表变更": "React to MCP Tool List Changes",
     "回包处理超时": "Response handling timed out",
@@ -1814,6 +1818,7 @@
     "尚未配置机器人": "Robot not configured",
     "就绪": "Ready",
     "局域网": "LAN",
+    "局域网监听未启动，请关闭后重新开启。": "The LAN listener is not running. Turn LAN access off and on again.",
     "屏蔽模型切换提示": "Suppress Model Switch Notice",
     "嵌套审批上下文": "Nested Approval Context",
     "工作区依赖": "Workspace Dependencies",
@@ -1830,7 +1835,6 @@
     "工具检索": "Tool Search",
     "工具清单与结果按增量下发，减少整包重传。": "Stream tool lists and results incrementally to reduce full payload resends.",
     "工具调用前": "Before tool call",
-    "工具调用原文与图片": "Tool call content and images",
     "工具调用后": "After tool call",
     "工具调用管线": "Tool call pipeline",
     "工具调用视图需要 render({ container, call })": "Tool call view requires render({ container, call })",
@@ -2090,6 +2094,7 @@
     "拓展项 id 不能为空": "Extension ID cannot be empty",
     "拦截危险命令": "Block dangerous commands",
     "拿不到远程开关时补开「替我审批」": "Restore \"Approve for me\" when remote flags are unavailable",
+    "指定后，Codex 自动命名、重新命名会话的请求固定发给该成员，普通对话不受影响；若该成员不可用会直接报错，避免静默转给其他成员。": "When set, Codex's requests to title or retitle conversations always go to this member; regular conversations are unaffected. If the member is unavailable, it returns an explicit error instead of falling back to another member.",
     "指定后，Codex++ 会在 config.toml 的 [memories] 中管理 extract_model 与 consolidation_model，并固定发给该成员；若该成员不可用会直接报错，避免静默转给其他成员。": "When set, Codex++ manages extract_model and consolidation_model under [memories] in config.toml and routes them exclusively to this member; if unavailable, it returns an explicit error instead of falling back to another member.",
     "按 skill 导入": "Imported as skill",
     "按一次开始录音，再按一次停止并插入文字。热键冲突会在保存时报告。": "Press once to start recording, and again to stop and insert text. Hotkey conflicts are reported on save.",
@@ -2770,6 +2775,7 @@
     "自动兼容": "Automatic compatibility",
     "自动压缩上下文中冗长的目录树与文件列表。": "Automatically trim verbose directory trees and file listings in context.",
     "自动压缩阈值": "Auto-compact threshold",
+    "自动命名模型": "Auto-title model",
     "自动拉起本地 Codex 常驻守护进程（daemon），加快客户端连接。": "Automatically start the Local Codex daemon to speed up client connections.",
     "自动清理旧 Worktree": "Auto-Clean Old Worktrees",
     "自动清理触发时最多保留多少个近期托管 worktree。": "Maximum number of recent managed Worktrees to keep when auto-cleanup runs.",
@@ -3319,6 +3325,7 @@
     "现在的供应商要用真实登录，虚拟账号用不了，Codex 登录身份已退回「不登录」。": "The current provider needs a real sign-in, so the virtual account can't be used; Codex sign-in identity is back to \"Not signed in\"."
   };
   const codexPlusInjectEnPatterns = [
+    [/^复制地址 (.+)$/, "Copy address $1"],
     [/^拓展项 id 已被占用：(.+)$/, "Extension item ID is already in use: $1"],
     [/^每个脚本最多注册 (\d+) 项$/, "Each script can register at most $1 items"],
     [/^拓展项总数已达上限 (\d+)$/, "Total extension items reached the limit ($1)"],
@@ -3862,6 +3869,7 @@
     [/^同步 live MCP&插件后台任务失败：(.+)$/, "Syncing live MCP & plugins failed in the background: $1"],
     [/^验证失败：(.+)$/, "Verification failed: $1"],
     [/^准备认证失败：(.+)$/, "Preparing credentials failed: $1"],
+    [/^供应商不存在：(.+)$/, "Provider not found: $1"],
     [/^准备认证超过 (\d+) 秒，已放弃$/, "Preparing credentials took longer than $1s; gave up"],
     [/^整轮超过 (\d+) 秒，已中止剩余档位$/, "The whole run exceeded $1s; remaining levels were stopped"],
     [/^(\d+) 秒内没有完成，已放弃这一档$/, "Level did not finish within $1s; skipped"],
@@ -4918,15 +4926,15 @@
         pointer-events: auto;
         -webkit-app-region: no-drag;
       }
-      /* 图标栏按钮提示的兜底外观：找不到原生提示样式类时使用，数值量自原生提示。 */
+      /* 图标栏按钮提示的兜底外观：找不到原生提示样式类时使用，优先复用 Codex 原生 tooltip 令牌（#3573）。 */
       .codex-plus-rail-tooltip-fallback {
         max-width: 320px;
-        padding: 5px 12px;
-        border: 1px solid var(--codex-plus-border, rgba(128, 128, 128, 0.16));
-        border-radius: 20px;
-        background: var(--color-surface-elevated-secondary, var(--codex-plus-bg-elevated, #2d2d2d));
-        box-shadow: var(--shadow-dropdown-overlay, 0 0 0 .5px var(--codex-plus-border, rgba(15, 23, 42, 0.12)), 0 8px 18px 0 rgba(15, 23, 42, 0.2));
-        color: var(--color-text-foreground, var(--codex-plus-text, #fff));
+        padding: var(--tooltip-padding-block, 5px) var(--tooltip-padding-inline, 12px);
+        border: 1px solid var(--tooltip-border-color, rgba(255, 255, 255, 0.12));
+        border-radius: var(--tooltip-border-radius, 20px);
+        background: var(--tooltip-background-color, #181818);
+        box-shadow: var(--tooltip-box-shadow, var(--shadow-dropdown-overlay, 0 8px 18px 0 rgba(0, 0, 0, 0.24)));
+        color: var(--tooltip-text-color, #ffffff);
         font-size: 13px;
         font-weight: 430;
         line-height: 18px;
@@ -6344,7 +6352,10 @@
       .codex-plus-remote-robot-input { width: 280px; max-width: 100%; min-width: 0; }
       .codex-plus-remote-page .codex-plus-action-button[data-primary="true"]:not(:disabled) { background: var(--codex-plus-text); color: var(--codex-plus-bg-primary); }
       .codex-plus-remote-url, .codex-plus-remote-fingerprint, .codex-plus-remote-address code { font-family: var(--codex-plus-font-mono, ui-monospace, Menlo, monospace); font-size: 12px; overflow-wrap: anywhere; }
-      .codex-plus-remote-address { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+      .codex-plus-remote-address { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
+      .codex-plus-remote-address code { min-width: 0; }
+      .codex-plus-remote-address .codex-plus-action-button { min-height: 28px; min-width: 68px; padding: 0 8px; }
+      .codex-plus-remote-copy-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
       .codex-plus-remote-segmented, .codex-plus-provider-segmented { display: inline-flex; border: 1px solid var(--codex-plus-border); border-radius: 8px; overflow: hidden; }
       .codex-plus-remote-segmented button, .codex-plus-provider-segmented button { min-height: 30px; padding: 0 10px; border: 0; border-left: 1px solid var(--codex-plus-border);
         background: transparent; color: var(--codex-plus-text-secondary); font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
@@ -8698,6 +8709,109 @@
     return "";
   }
 
+  // Codex 26.1201 起前端从 Vite 换成 rspack：分块名变成纯数字（assets/<id>.<hash>.js、
+  // assets/async/<id>.<hash>.js），每个分块只导出 __rspack_esm_ids / __webpack_modules__，
+  // 不再有具名导出，上面按前缀找 asset 全部落空。入口里的运行时脚本导出 __webpack_require__，
+  // 它的 c 是已初始化的模块缓存（id -> { id, exports }）。前缀找不到时改从这里取模块。
+  // 只读已初始化的缓存，从不调用 __webpack_require__ 去运行还没跑过的模块工厂：
+  // 那样会提前触发 Codex 自己的初始化副作用。
+  let codexRspackRuntimeFound = null;
+  async function codexRspackRuntime() {
+    if (codexRspackRuntimeFound) return codexRspackRuntimeFound;
+    for (const { src } of document.querySelectorAll('script[type="module"][src]')) {
+      if (!/^app:\/\/-\/assets\/\d+\.[a-f\d]+\.js$/.test(src)) continue;
+      try {
+        const runtime = (await import(src)).__webpack_require__;
+        if (runtime && typeof runtime.c === "object" && typeof runtime.m === "object") {
+          codexRspackRuntimeFound = runtime;
+          return runtime;
+        }
+      } catch {
+      }
+    }
+    return null;
+  }
+
+  // 已初始化模块的 exports 列表。exports 上的导出是活绑定 getter，模块还在求值时读会落进暂时性死区，
+  // 由读取方逐个 try。
+  function codexRspackModuleExports(runtime) {
+    const list = [];
+    for (const record of Object.values(runtime?.c || {})) {
+      const exports = record?.exports;
+      if (exports && (typeof exports === "object" || typeof exports === "function")) list.push(exports);
+    }
+    return list;
+  }
+
+  // 已初始化、且工厂源码满足 test 的模块：[{ id, exports, source }]。源码只做识别，不执行。
+  function codexRspackModulesWithSource(runtime, test) {
+    const found = [];
+    for (const [id, record] of Object.entries(runtime?.c || {})) {
+      const factory = runtime.m?.[id];
+      if (typeof factory !== "function" || !record?.exports) continue;
+      let source = "";
+      try {
+        source = Function.prototype.toString.call(factory);
+      } catch {
+        continue;
+      }
+      if (test(source)) found.push({ id, exports: record.exports, source });
+    }
+    return found;
+  }
+
+  // RPC stub（如 appHost）这类代理对任何属性都返回值，会冒充调用方要找的每一种能力；
+  // 有的连 Function.prototype.toString 都会抛错。用一个不存在的属性名试一下，有值就是代理，不放进模块袋。
+  function codexRspackLooksLikeRpcStub(value) {
+    try {
+      return value.__codexPlusRpcStubProbe__ !== undefined;
+    } catch {
+      return true;
+    }
+  }
+
+  // 「模块袋」：把全部已初始化模块的导出摊平成一个对象，代替旧版的 app-shared-* / app-initial-* 等大分块。
+  // 调用方本来就按形状 / 源码特征识别（导出名每次构建都会重排），所以只需要 Object.values 能遍历到同样的值。
+  // 同一个值被多个模块重新导出时只保留一份：有调用方要求候选唯一。
+  // 异步分块加载后缓存里的模块会变多，所以按模块数判断要不要重建。读到暂时性死区的导出（模块还在求值，
+  // 或求值失败后永远停在死区）时最多每 5 秒重建一次，不让每轮扫描都重新摊平几万个导出。
+  const codexRspackModuleBagCache = new WeakMap();
+  const codexRspackIncompleteBagTtlMs = 5000;
+  function codexRspackModuleBag(runtime) {
+    const size = Object.keys(runtime.c).length;
+    const cached = codexRspackModuleBagCache.get(runtime);
+    if (cached && cached.size === size
+        && (cached.complete || Date.now() - cached.at < codexRspackIncompleteBagTtlMs)) return cached.bag;
+    const bag = Object.create(null);
+    const seen = new Set();
+    let complete = true;
+    for (const [id, record] of Object.entries(runtime.c)) {
+      const exports = record?.exports;
+      if (!exports || (typeof exports !== "object" && typeof exports !== "function")) continue;
+      let keys = [];
+      try {
+        keys = Object.keys(exports);
+      } catch {
+        continue;
+      }
+      for (const key of keys) {
+        let value;
+        try {
+          value = exports[key];
+        } catch {
+          complete = false;
+          continue;
+        }
+        if (!value || (typeof value !== "object" && typeof value !== "function") || seen.has(value)) continue;
+        seen.add(value);
+        if (codexRspackLooksLikeRpcStub(value)) continue;
+        bag[`${id}:${key}`] = value;
+      }
+    }
+    codexRspackModuleBagCache.set(runtime, { size, complete, at: Date.now(), bag });
+    return bag;
+  }
+
   // issue #1960：失败必须被记住。之前失败只是把 promise 从 map 里删掉，
   // 于是任何调用方下一次重试都会重新走 codexAppAssetUrlFromScriptText()，
   // 把全部 app asset（实测 121 个）重新 fetch 一遍再跑三条正则。
@@ -8723,6 +8837,12 @@
   }
 
   async function loadCodexAppModule(namePart) {
+    // 旧版按前缀能直接找到 asset 时照旧；新版 rspack 上前缀全部落空，改用模块袋。
+    // 模块袋不进下面的 promise 缓存（异步分块加载后要能看到新模块），也不记失败。
+    if (!codexServiceTierModulePromises.has(namePart) && !codexAppAssetUrl(namePart)) {
+      const runtime = await codexRspackRuntime();
+      if (runtime) return codexRspackModuleBag(runtime);
+    }
     if (!codexServiceTierModulePromises.has(namePart)) {
       const failure = codexAppModuleFailures.get(namePart);
       if (failure
@@ -8836,6 +8956,10 @@
   }
 
   async function loadAppServerRequestCandidates() {
+    // rspack 版（26.1201+）的 AppServerRequestClient 类和实例都不导出，模块袋里找不到；
+    // 这里也不能拿整袋导出去试（下面会对每个带 get 的对象调用 get()）。
+    // 新版的请求补丁全靠启动器断点捕获类后挂在原型上（installCodexAppServerClientPrototypePatch）。
+    if (await codexRspackRuntime()) return { modules: [], candidates: [], sources: [], discovery: "rspack" };
     const { modules, sources } = await loadAppServerRequestModules();
     const candidates = [];
     const seen = new Set();
@@ -8941,15 +9065,7 @@
         errors.push(`${assetPrefix}: ${error?.message || String(error)}`);
       }
     }
-    for (const { src } of document.querySelectorAll('script[type="module"][src]')) {
-      if (!/^app:\/\/-\/assets\/\d+\.[a-f\d]+\.js$/.test(src)) continue;
-      const { __webpack_require__: runtime } = await import(src);
-      for (const { exports } of Object.values(runtime?.c || {})) {
-        if (!exports || !Object.hasOwn(exports, "appServices") || !Object.hasOwn(exports, "setAppServices")) continue;
-        const services = exports.appServices;
-        if (typeof services?.settings?.readAll === "function" && typeof services.settings.write === "function") return services;
-      }
-    }
+    // rspack 版（26.1201+）由上面的模块袋覆盖：宿主服务是 appServices 导出。
     throw new Error(`Codex 宿主服务不可用 (${errors.join("; ")})`);
   }
 
@@ -11031,9 +11147,25 @@
   }
   let codexThreadGoalInstallPending = false;
   let codexThreadGoalInstallAt = 0;
+  // Codex 26.1201 起（rspack）会话管理器挪到 RPC 另一侧，所有窗口共用同一份，没有 owner / follower 之分：
+  // 原生 V(scope, host).setThreadGoal 在哪个窗口调用都直接生效（隔离实例实测：第二个窗口设目标，第一个窗口即时显示）。
+  // 旧版靠的 getStreamRole 和「getConversation + find」getter 都已不存在，多窗口转发在新版上退役，不再安装。
+  // null：未判定；"pending"：判定中；true：新版，退役；false：旧版，照旧转发。
+  let codexThreadGoalNativeShared = null;
   function installCodexThreadGoalForwarding() {
     const runtime = window.__codexPlusNativeThreadGoal;
-    if (!runtime || codexThreadGoalInstallPending || Date.now() < codexThreadGoalInstallAt) return;
+    if (!runtime || codexThreadGoalNativeShared === true || codexThreadGoalNativeShared === "pending") return;
+    if (codexThreadGoalNativeShared === null) {
+      if (typeof codexRspackRuntime !== "function") {
+        codexThreadGoalNativeShared = false;
+      } else {
+        codexThreadGoalNativeShared = "pending";
+        void codexRspackRuntime().then(found => { codexThreadGoalNativeShared = !!found; },
+          () => { codexThreadGoalNativeShared = false; });
+        return;
+      }
+    }
+    if (codexThreadGoalInstallPending || Date.now() < codexThreadGoalInstallAt) return;
     const ref = currentSessionRef();
     if (!ref.session_id) return;
     codexThreadGoalInstallPending = true;
@@ -14221,16 +14353,20 @@
 
   async function loadCodexPlusUsageStorage(details) {
     const size = details.querySelector("[data-usage-storage-bytes]");
+    const index = details.querySelector("[data-usage-index-bytes]");
     const path = details.querySelector("[data-usage-storage-directory]");
     details.dataset.loading = "true";
     try {
       const result = await postJson("/settings/usage-history-storage", {});
-      if (result.status !== "ok" || !Number.isSafeInteger(result.bytes) || result.bytes < 0 || typeof result.directory !== "string") {
+      if (result.status !== "ok" || !Number.isSafeInteger(result.bytes) || !Number.isSafeInteger(result.indexBytes)
+        || result.indexBytes < 0 || result.bytes < result.indexBytes || typeof result.directory !== "string") {
         throw new Error(result.message || _codexPlusSettingsL("未取得用量库存储信息", "Failed to fetch usage DB storage info"));
       }
-      size.textContent = result.bytes < 1024 ** 2
-        ? `${result.bytes.toLocaleString()} B`
-        : `${(result.bytes / 1024 ** 2).toLocaleString(undefined, { maximumFractionDigits: 2 })} MiB`;
+      const formatBytes = (bytes) => bytes < 1024 ** 2
+        ? `${bytes.toLocaleString()} B`
+        : `${(bytes / 1024 ** 2).toLocaleString(undefined, { maximumFractionDigits: 2 })} MiB`;
+      size.textContent = formatBytes(result.bytes);
+      index.textContent = _codexPlusSettingsL(`（索引 ${formatBytes(result.indexBytes)}）`, ` (index: ${formatBytes(result.indexBytes)})`);
       const shortDir = result.directory
         .replace(/^\/Users\/[^/]+(?=\/|$)/, "~")
         .replace(/^\/home\/[^/]+(?=\/|$)/, "~")
@@ -14239,6 +14375,7 @@
       path.title = result.directory;
     } catch (error) {
       size.textContent = _codexPlusSettingsL("读取失败", "Failed to load");
+      index.textContent = "";
       path.textContent = error.message;
     } finally {
       delete details.dataset.loading;
@@ -14266,7 +14403,7 @@
     const storage = item.key === "usageHistoryEnabled" ? `
                 <div class="codex-plus-row" data-codex-plus-usage-storage>
                   <div role="status">
-                    <div class="codex-plus-row-title">${escapeHtml(_codexPlusSettingsL("用量库占用", "Usage DB size"))} <span data-usage-storage-bytes>${escapeHtml(_codexPlusSettingsL("正在读取", "Loading"))}</span></div>
+                    <div class="codex-plus-row-title">${escapeHtml(_codexPlusSettingsL("用量库占用", "Usage DB size"))} <span data-usage-storage-bytes>${escapeHtml(_codexPlusSettingsL("正在读取", "Loading"))}</span><span data-usage-index-bytes></span></div>
                     <div class="codex-plus-row-description">${escapeHtml(_codexPlusSettingsL("保存目录", "Save directory"))} <span data-usage-storage-directory></span></div>
                   </div>
                 </div>` : "";
@@ -15054,13 +15191,13 @@
   let codexPlusNativeTooltipClassCache;
 
   /**
-   * 原生提示的样式类名带构建哈希（如 _Tooltip_11i4f_2），每个版本都可能变，只能运行时找。
-   * 它独有一条 `[data-side="bottom"][data-default-side-offset="true"]` 变体，用来和
-   * 其它同名前缀的组件区分开。规则可能嵌在 @layer / @supports 里，要递归找。
+   * 原生提示的样式类名带构建哈希（旧版如 _Tooltip_11i4f_2，新版 rspack 如 Tooltip-BvnB3t），
+   * 每个版本都可能变，只能运行时找。它独有一条 `[data-side="bottom"][data-default-side-offset="true"]`
+   * （或无引号）变体，用来和其它同名前缀的组件区分开。规则可能嵌在 @layer / @supports 里，要递归找。
    */
   function codexPlusNativeTooltipClass(sheets = document.styleSheets) {
     if (codexPlusNativeTooltipClassCache !== undefined) return codexPlusNativeTooltipClassCache;
-    const signature = /^\.(_Tooltip_[\w-]+)\[data-side="bottom"\]\[data-default-side-offset="true"\]$/;
+    const signature = /^\.(_?Tooltip[_-][\w-]+)\[data-side=["']?bottom["']?\]\[data-default-side-offset=["']?true["']?\]$/;
     let found = "";
     const walk = (rules) => {
       for (const rule of rules || []) {
@@ -17471,6 +17608,7 @@ var codexPlusProviderEditing = (() => {
     if (profile.stripResponsesImageDetail === true) return true;
     if (profile.stripResponsesOutputEncryptedContent === true) return true;
     if (profile.imageCompress === true) return true;
+    if (profile.zstdRequestCompression === true) return true;
     if (profile.autoReviewModel?.trim()) return true;
     if (profile.strictResponsesReasoning === true) return true;
     try {
@@ -17609,6 +17747,9 @@ var codexPlusProviderEditing = (() => {
   }
   function imageCompressEnabled(profile) {
     return profile.imageCompress === true && profile.relayMode !== "aggregate" && (profile.relayMode !== "official" || profile.officialMixApiKey);
+  }
+  function zstdRequestCompressionEnabled(profile) {
+    return profile.zstdRequestCompression === true && profile.relayMode !== "aggregate" && (profile.relayMode !== "official" || profile.officialMixApiKey);
   }
   function pureApiImageGenerationEnabled(profile) {
     return profile.pureApiImageGeneration === true && profile.relayMode === "pureApi";
@@ -17758,7 +17899,7 @@ var codexPlusProviderEditing = (() => {
   function buildRelayConfigToml(profile, options) {
     const searchHistoryCompat = profile.webSearchHistoryCompat === true && profile.protocol === "responses" && profile.relayMode !== "aggregate" && (profile.relayMode !== "official" || profile.officialMixApiKey);
     const localCompaction = profile.localCompactionPromptAtEnd === true && (profile.protocol === "responses" || profile.protocol === "chatCompletions") && profile.relayMode !== "aggregate" && (profile.relayMode !== "official" || profile.officialMixApiKey);
-    const baseUrl = profile.protocol !== "responses" || independentProxyEnabled(profile) || searchHistoryCompat || localCompaction || requestCompatibilityEnabled(profile) || stripImageGenerationToolEnabled(profile) || stripResponsesImageDetailEnabled(profile) || stripResponsesOutputEncryptedContentEnabled(profile) || imageCompressEnabled(profile) || pureApiImageGenerationEnabled(profile) ? PROTOCOL_PROXY_BASE_URL : profile.baseUrl.trim();
+    const baseUrl = profile.protocol !== "responses" || independentProxyEnabled(profile) || searchHistoryCompat || localCompaction || requestCompatibilityEnabled(profile) || stripImageGenerationToolEnabled(profile) || stripResponsesImageDetailEnabled(profile) || stripResponsesOutputEncryptedContentEnabled(profile) || imageCompressEnabled(profile) || zstdRequestCompressionEnabled(profile) || pureApiImageGenerationEnabled(profile) ? PROTOCOL_PROXY_BASE_URL : profile.baseUrl.trim();
     const apiKey = profile.apiKey.trim();
     const sessionProvider = normalizeRelaySessionProvider(profile.sessionProvider);
     const rootLines = [
@@ -17888,10 +18029,10 @@ var codexPlusProviderEditing = (() => {
     if ("upstreamBaseUrl" in patch) {
       next.baseUrl = patch.upstreamBaseUrl || "";
     }
-    if ("baseUrl" in patch || "upstreamBaseUrl" in patch || "protocol" in patch || "modelRoutes" in patch || "webSearchHistoryCompat" in patch || "localCompactionPromptAtEnd" in patch || "strictResponsesReasoning" in patch || "stripImageGenerationTool" in patch || "stripResponsesImageDetail" in patch || "stripResponsesOutputEncryptedContent" in patch || "imageCompress" in patch || "pureApiImageGeneration" in patch || "modelMetadata" in patch) {
+    if ("baseUrl" in patch || "upstreamBaseUrl" in patch || "protocol" in patch || "modelRoutes" in patch || "webSearchHistoryCompat" in patch || "localCompactionPromptAtEnd" in patch || "strictResponsesReasoning" in patch || "stripImageGenerationTool" in patch || "stripResponsesImageDetail" in patch || "stripResponsesOutputEncryptedContent" in patch || "imageCompress" in patch || "zstdRequestCompression" in patch || "pureApiImageGeneration" in patch || "modelMetadata" in patch) {
       const searchHistoryCompat = next.webSearchHistoryCompat === true && next.protocol === "responses" && next.relayMode !== "aggregate" && (next.relayMode !== "official" || next.officialMixApiKey);
       const localCompaction = next.localCompactionPromptAtEnd === true && (next.protocol === "responses" || next.protocol === "chatCompletions") && next.relayMode !== "aggregate" && (next.relayMode !== "official" || next.officialMixApiKey);
-      const baseUrlForConfig = next.protocol !== "responses" || independentProxyEnabled(next) || normalizeRelayModelRoutes(next.modelRoutes).length > 0 || searchHistoryCompat || localCompaction || requestCompatibilityEnabled(next) || stripImageGenerationToolEnabled(next) || stripResponsesImageDetailEnabled(next) || stripResponsesOutputEncryptedContentEnabled(next) || imageCompressEnabled(next) || pureApiImageGenerationEnabled(next) ? PROTOCOL_PROXY_BASE_URL : next.upstreamBaseUrl || next.baseUrl;
+      const baseUrlForConfig = next.protocol !== "responses" || independentProxyEnabled(next) || normalizeRelayModelRoutes(next.modelRoutes).length > 0 || searchHistoryCompat || localCompaction || requestCompatibilityEnabled(next) || stripImageGenerationToolEnabled(next) || stripResponsesImageDetailEnabled(next) || stripResponsesOutputEncryptedContentEnabled(next) || imageCompressEnabled(next) || zstdRequestCompressionEnabled(next) || pureApiImageGenerationEnabled(next) ? PROTOCOL_PROXY_BASE_URL : next.upstreamBaseUrl || next.baseUrl;
       next.configContents = setCodexProviderStringKey(next.configContents, "base_url", baseUrlForConfig, {
         requiresOpenAiAuth: next.relayMode !== "pureApi"
       });
@@ -18439,7 +18580,9 @@ ${key} = ${value}`]);
         autoReviewRelayId: aggregate.autoReviewRelayId ?? "",
         memoryRelayId: aggregate.memoryRelayId ?? "",
         memoryExtractModel: aggregate.memoryExtractModel ?? "",
-        memoryConsolidationModel: aggregate.memoryConsolidationModel ?? ""
+        memoryConsolidationModel: aggregate.memoryConsolidationModel ?? "",
+        titleRelayId: aggregate.titleRelayId ?? "",
+        titleModel: aggregate.titleModel ?? ""
       };
     });
   }
@@ -18492,6 +18635,8 @@ ${key} = ${value}`]);
       vlmModel: "",
       vlmBaseUrl: "",
       imageCompress: false,
+      zstdRequestCompression: false,
+      compactionModel: "",
       userAgent: "",
       customHeaders: [],
       sub2apiEnabled: false,
@@ -18537,6 +18682,8 @@ ${key} = ${value}`]);
         vlmModel: "",
         vlmBaseUrl: "",
         imageCompress: false,
+        zstdRequestCompression: false,
+        compactionModel: "",
         userAgent: "",
         customHeaders: [],
         sub2apiEnabled: false,
@@ -18754,6 +18901,11 @@ ${key} = ${value}`]);
     );
     const memoryExtractModel = memoryRelayId ? (aggregate?.memoryExtractModel ?? "").trim() : "";
     const memoryConsolidationModel = memoryRelayId ? (aggregate?.memoryConsolidationModel ?? "").trim() : "";
+    const titleRelayId = normalizeAggregateDefaultRelayId(
+      aggregate?.titleRelayId,
+      new Set(members.map((member) => member.profileId))
+    );
+    const titleModel = titleRelayId ? (aggregate?.titleModel ?? "").trim() : "";
     return {
       strategy: modelAggregationEnabled ? "failover" : strategy,
       modelAggregationEnabled,
@@ -18764,7 +18916,9 @@ ${key} = ${value}`]);
       autoReviewRelayId,
       memoryRelayId,
       memoryExtractModel,
-      memoryConsolidationModel
+      memoryConsolidationModel,
+      titleRelayId,
+      titleModel
     };
   }
   function clampAggregateWeight(value) {
@@ -18917,7 +19071,9 @@ ${key} = ${value}`]);
         autoReviewRelayId: aggregate.autoReviewRelayId ?? "",
         memoryRelayId: aggregate.memoryRelayId ?? "",
         memoryExtractModel: aggregate.memoryExtractModel ?? "",
-        memoryConsolidationModel: aggregate.memoryConsolidationModel ?? ""
+        memoryConsolidationModel: aggregate.memoryConsolidationModel ?? "",
+        titleRelayId: aggregate.titleRelayId ?? "",
+        titleModel: aggregate.titleModel ?? ""
       }
     };
   }
@@ -18999,6 +19155,8 @@ ${key} = ${value}`]);
       stripResponsesImageDetail: profile.stripResponsesImageDetail === true,
       stripResponsesOutputEncryptedContent: profile.stripResponsesOutputEncryptedContent === true,
       imageCompress: profile.imageCompress === true,
+      zstdRequestCompression: profile.zstdRequestCompression === true,
+      compactionModel: profile.compactionModel?.trim() || "",
       disableToolSearch: profile.disableToolSearch === true,
       pureApiImageGeneration: profile.pureApiImageGeneration === true,
       anthropicAuthHeader: normalizeAnthropicAuthHeader(profile.anthropicAuthHeader),
@@ -19032,6 +19190,7 @@ ${key} = ${value}`]);
     agentModels: () => agentModels,
     agentName: () => agentName,
     agentPoolProviders: () => agentPoolProviders,
+    allGroups: () => allGroups,
     appendGroupMembers: () => appendGroupMembers,
     averageDuration: () => averageDuration,
     axisLabelIndexes: () => axisLabelIndexes,
@@ -19068,8 +19227,10 @@ ${key} = ${value}`]);
     groupModeDescription: () => groupModeDescription,
     groupModeLabel: () => groupModeLabel,
     groupModelId: () => groupModelId,
+    groupOwner: () => groupOwner,
     groupStickyDescription: () => groupStickyDescription,
     groupStickyLabel: () => groupStickyLabel,
+    groupsForAgent: () => groupsForAgent,
     imageModelLabel: () => imageModelLabel,
     importCandidates: () => importCandidates,
     isDirectProxy: () => isDirectProxy,
@@ -19093,6 +19254,8 @@ ${key} = ${value}`]);
     parseKeyLimit: () => parseKeyLimit,
     parseWeight: () => parseWeight,
     patternMatches: () => patternMatches,
+    payloadForAgent: () => payloadForAgent,
+    payloadForGroupEditor: () => payloadForGroupEditor,
     pendingImportCount: () => pendingImportCount,
     pendingImports: () => pendingImports,
     pickerSections: () => pickerSections,
@@ -19128,6 +19291,7 @@ ${key} = ${value}`]);
     speedOf: () => speedOf,
     splitModels: () => splitModels,
     subscriptionBlockReason: () => subscriptionBlockReason,
+    toGatewayPreset: () => toGatewayPreset,
     toggleFavoriteModel: () => toggleFavoriteModel,
     unlistedModels: () => unlistedModels,
     usageDayStats: () => usageDayStats,
@@ -19610,6 +19774,40 @@ ${count + 1}`;
     };
   }
   var GROUP_MODEL_PREFIX = "group/";
+  function groupOwner(agent) {
+    return agent === "claude-desktop-local" ? "claude-desktop" : agent;
+  }
+  function groupsForAgent(payload, agent) {
+    const owner = groupOwner(agent);
+    return payload?.agentGroups?.find((view) => view.agent === owner)?.groups ?? payload?.groups ?? [];
+  }
+  var agentPayloads = /* @__PURE__ */ new WeakMap();
+  function payloadForAgent(payload, agent) {
+    if (!payload) return payload;
+    const groups = groupsForAgent(payload, agent);
+    if (groups === payload.groups) return payload;
+    let cache2 = agentPayloads.get(payload);
+    if (!cache2) agentPayloads.set(payload, cache2 = /* @__PURE__ */ new Map());
+    let scoped = cache2.get(agent);
+    if (!scoped) cache2.set(agent, scoped = { ...payload, groups });
+    return scoped;
+  }
+  function allGroups(payload) {
+    const seen = /* @__PURE__ */ new Set();
+    const groups = [];
+    for (const group of [...payload?.groups ?? [], ...(payload?.agentGroups ?? []).flatMap((view) => view.groups)]) {
+      if (seen.has(group.id)) continue;
+      seen.add(group.id);
+      groups.push(group);
+    }
+    return groups;
+  }
+  function payloadForGroupEditor(payload, agent) {
+    const scoped = payloadForAgent(payload, agent);
+    if (!scoped) return scoped;
+    const exclude = scoped.gateway.bindings[groupOwner(agent)]?.poolExclude ?? [];
+    return { ...scoped, pool: agentPoolProviders(scoped, exclude) };
+  }
   function groupModelId(id) {
     return `${GROUP_MODEL_PREFIX}${id}`;
   }
@@ -19789,7 +19987,8 @@ ${count + 1}`;
   }
   function groupDisplayName(payload, model) {
     const key = model.trim().toLowerCase();
-    return payload?.groups.find((group) => groupModelId(group.id).toLowerCase() === key)?.name;
+    const found = (groups) => groups.find((group) => groupModelId(group.id).toLowerCase() === key)?.name;
+    return found(payload?.groups ?? []) ?? found(allGroups(payload));
   }
   function modelDisplay(payload, model, exclude = [], selection) {
     const title = model.trim() || agentModels(payload, exclude)[0] || "";
@@ -20072,7 +20271,7 @@ ${count + 1}`;
     const requested = groupDisplayName(payload, record.requestedModel || record.model) ?? (record.requestedModel || record.model);
     const plan = record.planned.map((member) => `${maskAccountName(member.relayName)}/${groupDisplayName(payload, member.model) ?? member.model}`).join(", ");
     if (record.groupId) {
-      const group = payload?.groups.find((item) => item.id === record.groupId);
+      const group = groupsForAgent(payload, agent).find((item) => item.id === record.groupId) ?? allGroups(payload).find((item) => item.id === record.groupId);
       lines.push({ tone: "muted", text: "{0} 请求 {1}，交给模型组「{2}」：{3}", args: [who, requested, group?.name ?? record.groupId, plan] });
       if (record.planned[0]) lines.push({ tone: "step", text: "{0} 排在第一个。", args: [maskAccountName(record.planned[0].relayName)] });
     } else {
@@ -20205,7 +20404,7 @@ ${count + 1}`;
       model: preset.model,
       modelList: preset.modelList ?? (preset.model ? [preset.model] : []),
       section,
-      apiKeyUrl: preset.apiKeyUrl
+      apiKeyUrl: preset.apiKeyUrl || preset.websiteUrl
     };
   }
   function gatewayPresets(sponsors = []) {
@@ -20235,7 +20434,7 @@ ${count + 1}`;
     const target = normalizeUrl(preset.baseUrl);
     return Boolean(payload?.pool.some((entry) => entry.source === `preset:${preset.key}` || normalizeUrl(entry.baseUrl) === target));
   }
-  var NO_PRICE = { priceCurrency: "CNY", priceInput: "", priceCached: "", priceOutput: "", proxy: "", stripImageGenerationTool: false, stripResponsesImageDetail: false, stripResponsesOutputEncryptedContent: false, imageCompress: false, disableToolSearch: false, multiAgent: "" };
+  var NO_PRICE = { priceCurrency: "CNY", priceInput: "", priceCached: "", priceOutput: "", proxy: "", stripImageGenerationTool: false, stripResponsesImageDetail: false, stripResponsesOutputEncryptedContent: false, imageCompress: false, zstdRequestCompression: false, disableToolSearch: false, multiAgent: "", compactionModel: "" };
   function providerDraftFromPreset(preset) {
     if (!preset) return { name: "", baseUrl: "", keys: "", protocol: "chatCompletions", model: "", modelList: "", ...NO_PRICE };
     return {
@@ -20266,8 +20465,10 @@ ${count + 1}`;
       stripResponsesImageDetail: entry.stripResponsesImageDetail === true,
       stripResponsesOutputEncryptedContent: entry.stripResponsesOutputEncryptedContent === true,
       imageCompress: entry.imageCompress === true,
+      zstdRequestCompression: entry.zstdRequestCompression === true,
       disableToolSearch: entry.disableToolSearch === true,
       multiAgent: entry.multiAgent === "v1" || entry.multiAgent === "v2" ? entry.multiAgent : "",
+      compactionModel: entry.compactionModel?.trim() ?? "",
       customHeaders: providerHeaderRows(entry.customHeaders)
     };
   }
@@ -20287,8 +20488,10 @@ ${count + 1}`;
       stripResponsesImageDetail: draft.stripResponsesImageDetail === true,
       stripResponsesOutputEncryptedContent: draft.stripResponsesOutputEncryptedContent === true,
       imageCompress: draft.imageCompress === true,
+      zstdRequestCompression: draft.zstdRequestCompression === true,
       disableToolSearch: draft.disableToolSearch === true,
       multiAgent: draft.multiAgent === "v1" || draft.multiAgent === "v2" ? draft.multiAgent : "",
+      compactionModel: draft.compactionModel?.trim() ?? "",
       ...draft.customHeaders !== void 0 ? { customHeaders: providerHeaderInputs(draft.customHeaders) } : {}
     };
   }
@@ -21764,6 +21967,11 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     }
     else if (kind === "agg-memory-extract") codexPlusProviderUpdateAggregate({ memoryExtractModel: value });
     else if (kind === "agg-memory-consolidation") codexPlusProviderUpdateAggregate({ memoryConsolidationModel: value });
+    else if (kind === "agg-title") {
+      const current = codexPlusProviderAggregateConfig(codexPlusProviderPageState.draft).titleRelayId || "";
+      codexPlusProviderUpdateAggregate({ titleRelayId: value, titleModel: value === current ? undefined : "" });
+    }
+    else if (kind === "agg-title-model") codexPlusProviderUpdateAggregate({ titleModel: value });
     else if (kind === "agg-route-target") codexPlusProviderUpdateRoute(Number(trigger.dataset.aggRouteIndex), { profileId: value });
     if (kind.startsWith("agg-")) return renderCodexPlusProviderPage();
     // 本地服务页签：协议写进草稿（与输入框一样不重绘）；测试用模型只在点「测试」时读按钮上的值。
@@ -22038,6 +22246,37 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       ].join(""));
     }
 
+    // 命名成员（#3560）：Codex 自动命名 / 重新命名会话的请求只发给它。
+    let title = "";
+    if (memberOptions.length) {
+      const stripSuffix = (raw) => String(raw || "").trim().replace(/\[[^\]]*\]$/, "").trim();
+      const titleRelayId = aggregate.titleRelayId || "";
+      const titleCandidate = titleRelayId ? candidates.find((item) => item.id === titleRelayId) : null;
+      const titleDefault = titleCandidate ? stripSuffix(titleCandidate.model) : "";
+      const titleModels = titleCandidate ? [...new Set([
+        ...(titleDefault ? [titleDefault] : []),
+        ...String(titleCandidate.modelList || "").split(/[\r\n,]+/).map(stripSuffix).filter(Boolean),
+      ])] : [];
+      const current = String(aggregate.titleModel || "").trim();
+      let modelLine = "";
+      if (titleRelayId) {
+        if (titleModels.length) {
+          const opts = [["", titleDefault ? `跟随成员默认模型（${titleDefault}）` : "跟随成员默认模型"], ...titleModels.map((m) => [m, m])];
+          if (current && !titleModels.includes(current)) opts.push([current, current]);
+          modelLine = codexPlusProviderActionLine("自动命名模型", "", codexPlusProviderMenu("agg-title-model", current, opts, "自动命名模型"));
+        } else {
+          modelLine = codexPlusProviderActionLine("自动命名模型", "",
+            `<input type="text" class="codex-plus-provider-input" data-codex-provider-agg-title-model value="${escapeHtml(aggregate.titleModel || "")}" placeholder="${escapeHtml(titleDefault || "留空则跟随成员默认模型")}" spellcheck="false" aria-label="自动命名模型">`);
+        }
+      }
+      title = codexPlusProviderCard("命名", [
+        codexPlusProviderActionLine("命名成员",
+          "指定后，Codex 自动命名、重新命名会话的请求固定发给该成员，普通对话不受影响；若该成员不可用会直接报错，避免静默转给其他成员。",
+          codexPlusProviderMenu("agg-title", titleRelayId, [["", "不单独指定"], ...memberOptions], "命名成员")),
+        modelLine,
+      ].join(""));
+    }
+
     let routes = "";
     if (!modelMode) {
       const routeRows = (aggregate.routes || []).map((route, index) => {
@@ -22057,7 +22296,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
         <div class="codex-plus-provider-agg-route-add"><button type="button" class="codex-plus-action-button" data-codex-provider-action="agg-route-add" ${aggregate.members.length ? "" : "disabled"}>+ 添加规则</button></div>`,
         "按模型名自动路由到指定成员；仅支持 * 通配符，数字越大越优先，chat/completions 协议不走路由。");
     }
-    return `${basic}${members}${defaults}${review}${memory}${routes}`;
+    return `${basic}${members}${defaults}${review}${memory}${title}${routes}`;
   }
 
   function codexPlusProviderPreviewKey(key) {
@@ -22717,6 +22956,10 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     }
     if (target.dataset.codexProviderAggMemoryConsolidation !== undefined) {
       codexPlusProviderUpdateAggregate({ memoryConsolidationModel: target.value });
+      return;
+    }
+    if (target.dataset.codexProviderAggTitleModel !== undefined) {
+      codexPlusProviderUpdateAggregate({ titleModel: target.value });
       return;
     }
     const field = target.dataset.codexProviderField;
@@ -23753,7 +23996,8 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     error: "",
     notice: "",
     pairRole: "message",
-    copied: false,
+    copied: "",
+    copyTimer: null,
     pollTimer: null,
     tickTimer: null,
     deviceCount: null,
@@ -23983,7 +24227,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
         ${codexPlusRemoteRow("允许微信专注操作桌面会话", "远程控制关闭时，仅在此项开启后，已扫码绑定的微信用户仍可进入桌面会话、发消息和处理审批。不会开启网页访问。",
           codexPlusRemoteToggle("setWeixinFocus", Boolean(data.weixinFocusEnabled), "允许微信专注操作桌面会话"))}
         ${url ? codexPlusRemoteRow("本机访问链接", `<code class="codex-plus-remote-url">${escapeHtml(url.replace(/#token=.*/, "#token=…"))}</code><br>链接里带着访问令牌，拿到链接就能操控 Codex，不要发给别人。`,
-          `<button type="button" class="codex-plus-action-button" data-codex-remote-action="copy">${state.copied ? "已复制" : "复制"}</button>
+          `<button type="button" class="codex-plus-action-button" data-codex-remote-action="copy">${state.copied === url ? "已复制" : "复制"}</button>
            <button type="button" class="codex-plus-action-button" data-codex-remote-action="openBrowser">在浏览器打开</button>`) : ""}
         ${data.enabled ? codexPlusRemoteRow("更换令牌", "之前打开的本机页面会立刻失效；已配对的手机不受影响。",
           `<button type="button" class="codex-plus-action-button" data-codex-remote-action="resetToken" ${busy ? "disabled" : ""}>更换</button>`) : ""}
@@ -23999,12 +24243,12 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
           `${lan.running ? `<span class="codex-plus-provider-badge" data-tone="active">端口 ${Number(lan.port)}</span>` : ""}${codexPlusRemoteToggle(lan.enabled ? "disableLan" : "enableLan", Boolean(lan.enabled), "允许局域网访问")}`)}
         ${lan.running ? `
           ${codexPlusRemoteRow("访问地址", addresses.length
-            ? addresses.map((item) => `<span class="codex-plus-remote-address"><code>${escapeHtml(item.url)}</code><span class="codex-plus-provider-badge">${item.kind === "tailscale" ? "Tailscale" : "局域网"}</span></span>`).join("")
+            ? addresses.map((item) => `<span class="codex-plus-remote-address"><code>${escapeHtml(item.url)}</code><span class="codex-plus-provider-badge">${item.kind === "tailscale" ? "Tailscale" : "局域网"}</span><button type="button" class="codex-plus-action-button" data-codex-remote-action="copyAddress" data-codex-remote-address="${escapeHtml(item.url)}"${state.copied === item.url ? "" : ` aria-label="复制地址 ${escapeHtml(item.url)}"`}>${state.copied === item.url ? "已复制" : "复制"}</button></span>`).join("")
             : "没有找到可用的网络地址，检查一下是否连着 Wi-Fi。")}
           ${lan.fingerprint ? codexPlusRemoteRow("证书指纹", `<code class="codex-plus-remote-fingerprint">${escapeHtml(lan.fingerprint)}</code><br>证书是这台电脑自己签的，手机第一次打开会提示不受信任。可以在浏览器的证书详情里核对这串指纹，一致再继续访问。`) : ""}
           ${codexPlusRemoteRow("添加设备", "选好权限后生成一次性配对码（5 分钟内有效），用手机相机扫码打开，确认后即配对完成。",
             `${codexPlusRemoteRoleSwitch(state.pairRole)}<button type="button" class="codex-plus-action-button" data-codex-remote-action="startPairing" ${busy ? "disabled" : ""}>${data.pairing ? "重新生成" : "生成配对码"}</button>`)}
-          ${renderCodexPlusRemotePairing(data.pairing)}` : ""}`}
+          ${renderCodexPlusRemotePairing(data.pairing)}` : lan.enabled && !busy ? codexPlusRemoteRow("访问地址", "局域网监听未启动，请关闭后重新开启。") : ""}`}
       </div>
     </section>`;
     const deviceList = devices.length ? `<section class="codex-plus-settings-section" aria-label="已配对设备">
@@ -24027,6 +24271,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     // 轮询重绘时正在填机器人 Webhook / 密钥：草稿在 robotEdit 里，重绘后把焦点和光标放回去。
     const active = document.activeElement;
     const field = active instanceof Element && panel.contains(active) ? active.getAttribute("data-codex-remote-robot-field") : null;
+    const copyAddress = active instanceof Element && panel.contains(active) ? active.getAttribute("data-codex-remote-address") : null;
     const selection = field ? [active.selectionStart, active.selectionEnd] : null;
     const scroll = panel.closest(".codex-plus-modal-body")?.scrollTop || 0;
     panel.innerHTML = `${banner}${codexPlusSectionGroupHtml("remote", main)}${codexPlusSectionGroupHtml("devices", `${phones}${deviceList}`)}${codexPlusSectionGroupHtml("notify", codexPlusRemoteRobotSection(data))}${codexPlusSectionGroupHtml("help", help)}`;
@@ -24038,6 +24283,9 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       try {
         next.setSelectionRange(...selection);
       } catch {}
+    }
+    if (copyAddress) {
+      Array.from(panel.querySelectorAll("[data-codex-remote-address]")).find((button) => button.getAttribute("data-codex-remote-address") === copyAddress)?.focus({ preventScroll: true });
     }
   }
 
@@ -24110,17 +24358,31 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       case "reload":
         await codexPlusRemoteRun("status", {}, "load");
         return;
-      case "copy": {
-        if (!state.data?.url) return;
+      case "copy":
+      case "copyAddress": {
+        const url = action === "copyAddress"
+          ? state.data?.lan?.running && state.data.lan.addresses.find((item) => item.url === button.getAttribute("data-codex-remote-address"))?.url
+          : state.data?.url;
+        if (!url) return;
+        const announcement = button.closest(".codex-plus-remote-page").querySelector("[data-codex-remote-copy-status]");
         try {
-          await navigator.clipboard.writeText(state.data.url);
-          state.copied = true;
-          renderCodexPlusRemotePage();
-          setTimeout(() => { state.copied = false; renderCodexPlusRemotePage(); }, 1500);
+          await navigator.clipboard.writeText(url);
         } catch (error) {
           state.error = `复制失败：${error?.message || error}`;
           renderCodexPlusRemotePage();
+          return;
         }
+        if (!announcement.isConnected) return;
+        clearTimeout(state.copyTimer);
+        state.error = "";
+        state.copied = url;
+        announcement.textContent = "已复制";
+        renderCodexPlusRemotePage();
+        state.copyTimer = setTimeout(() => {
+          state.copied = "";
+          announcement.textContent = "";
+          renderCodexPlusRemotePage();
+        }, 1500);
         return;
       }
       case "openBrowser":
@@ -24230,7 +24492,8 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     applyCodexPlusTheme(overlay);
     applyCodexPlusZoom(overlay);
     overlay.innerHTML = `<div class="codex-plus-modal-content" role="region" aria-label="远程控制" data-codex-plus-active-tab="${codexPlusRemoteControlTab}">
-      <div class="codex-plus-modal-body"><div class="codex-plus-panel codex-plus-settings" data-codex-plus-settings-paged="true" data-codex-remote-panel="true"></div></div></div>`;
+      <div class="codex-plus-modal-body"><div class="codex-plus-panel codex-plus-settings" data-codex-plus-settings-paged="true" data-codex-remote-panel="true"></div></div>
+      <span class="codex-plus-remote-copy-status" data-codex-remote-copy-status role="status"></span></div>`;
     overlay.addEventListener("click", (event) => { void codexPlusRemoteHandleClick(event); });
     overlay.addEventListener("input", codexPlusRemoteHandleInput);
     document.body.appendChild(overlay);
@@ -24261,12 +24524,13 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     window.__codexPlusExtensionPageCleanup = () => {
       clearInterval(state.pollTimer);
       clearInterval(state.tickTimer);
+      clearTimeout(state.copyTimer);
       state.pollTimer = null;
       state.tickTimer = null;
       state.robotEdit = null;
       window.removeEventListener("keydown", codexPlusRemoteCaptureKeydown, true);
     };
-    Object.assign(state, { error: "", notice: "", copied: false, deviceCount: null, robotError: "", robotEdit: null });
+    Object.assign(state, { error: "", notice: "", copied: "", deviceCount: null, robotError: "", robotEdit: null });
     renderCodexPlusRemotePage();
     void codexPlusRemoteRun("status", {}, "load");
     void codexPlusRemoteLoadRobots();
@@ -27506,6 +27770,11 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     const patch = async () => {
       try {
         const { modules, candidates, sources, discovery } = await loadAppServerRequestCandidates();
+        if (discovery === "rspack") {
+          // rspack 版没有可打补丁的导出实例；插件请求改写在原型补丁的 sendRequest 里一并处理。
+          pluginMarketplaceRequestPatchDisabled = true;
+          return;
+        }
         let patchedCount = 0;
         for (const candidate of candidates) {
           if (patchPluginMarketplaceRequestClient(candidate)) patchedCount += 1;
@@ -27776,8 +28045,18 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     const values = Object.values(module || {});
     const getters = values.filter((value) => {
       if (typeof value !== "function") return false;
-      const source = Function.prototype.toString.call(value);
-      return source.includes("AppServerManager RPC is not connected") && /\.forHost\(/.test(source);
+      let source = "";
+      try {
+        source = Function.prototype.toString.call(value);
+      } catch {
+        return false;
+      }
+      if (!/\.forHost\(/.test(source)) return false;
+      if (source.includes("AppServerManager RPC is not connected")) return true;
+      // 26.1201（rspack）：getter(scope, hostId) 先 forHost，失败时报 unavailable for hostId，返回跨进程 RPC stub。
+      // 模块袋里还有别的大函数带这句报错，按参数个数和体量收窄，避免盲调。
+      return value.length === 2 && source.length < 4000
+        && source.includes("AppServerManager RPC is unavailable for hostId:");
     });
     if (!getters.length) return null;
     for (const row of sessionRows(true)) {
@@ -28142,6 +28421,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
         resumeSessionId: "",
         userScrollIntentUntil: 0,
         userCancelledRestoreSessionId: "",
+        turnActive: Object.create(null),
       };
     }
     return window.__codexThreadScrollRuntime;
@@ -28180,6 +28460,48 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
 
   function userScrollIntentActive() {
     return finiteNonNegativeNumber(threadScrollRuntime().userScrollIntentUntil) > Date.now();
+  }
+
+  function codexEventThreadKey(params) {
+    const raw = params?.threadId ?? params?.conversationId ?? params?.thread_id ?? params?.conversation_id;
+    return typeof raw === "string" || typeof raw === "number" ? validThreadScrollSessionKey(String(raw)) : "";
+  }
+
+  function markThreadScrollTurnActive(key) {
+    const k = validThreadScrollSessionKey(key) || currentThreadScrollSessionId();
+    if (!k) return;
+    const runtime = threadScrollRuntime();
+    runtime.turnActive = runtime.turnActive || Object.create(null);
+    runtime.turnActive[k] = Date.now() + codexThreadScrollStreamGraceMs;
+  }
+
+  function clearThreadScrollTurnActive(key) {
+    const k = validThreadScrollSessionKey(key) || currentThreadScrollSessionId();
+    if (!k) return;
+    const runtime = threadScrollRuntime();
+    if (runtime.turnActive) runtime.turnActive[k] = 0;
+  }
+
+  function threadScrollTurnActive(key) {
+    const k = validThreadScrollSessionKey(key) || currentThreadScrollSessionId();
+    const expiry = k ? threadScrollRuntime().turnActive?.[k] : 0;
+    return finiteNonNegativeNumber(expiry) > Date.now();
+  }
+
+  // 新 turn 开始时清掉该会话残留的恢复定时器与恢复锁：短回合内结束的上一轮回复
+  // 可能还挂着未触发的延迟恢复，若不清会在新 turn 中途把页面拽回旧位置。
+  function clearThreadScrollRestoreForTurnStart(key) {
+    const k = validThreadScrollSessionKey(key);
+    if (!k) return;
+    if (window.__codexThreadScrollRestoreTimersKey === k) {
+      window.__codexThreadScrollRestoreRevision = (window.__codexThreadScrollRestoreRevision || 0) + 1;
+      clearThreadScrollRestoreTimers();
+    }
+    if (threadScrollRuntime().restoreLock?.sessionId === k) clearThreadScrollRestoreLock();
+    // captureThreadScrollNavigation 排队的 syncTimers 带 forceRestore，会在新 turn 中途重建恢复锁；
+    // 递增版本号让未触发的定时器失效，并直接清掉排队队列。
+    window.__codexThreadScrollSyncRevision = (window.__codexThreadScrollSyncRevision || 0) + 1;
+    clearThreadScrollSyncTimers();
   }
 
   function threadScrollRestoreCancelledForSession(sessionId = threadScrollRuntime().activeSessionId) {
@@ -28302,6 +28624,9 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     const runtime = threadScrollRuntime();
     const lock = currentThreadScrollRestoreLock();
     if (!lock || !threadScrollRestoreEnabled()) return false;
+    // 模型回答期间放行原生“跟随输出滚到底部”，避免恢复定位与流式输出互相拉扯（issue #3611）。
+    // 用 lock.sessionId 查询，避免切会话瞬间 DOM 未切换时查到旧会话的 turn 状态。
+    if (threadScrollTurnActive(lock.sessionId)) return false;
     const guardScroller = threadScrollGuardScroller(scroller);
     if (runtime.applyingRestore || !guardScroller) return false;
     const targetTop = threadScrollTargetTop(guardScroller, lock);
@@ -28332,6 +28657,9 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     const runtime = threadScrollRuntime();
     const lock = currentThreadScrollRestoreLock();
     if (runtime.applyingRestore || !lock || !element) return false;
+    // 模型回答期间不拦截原生的 scrollIntoView（流式输出依赖它跟随新内容，issue #3611）。
+    // 用 lock.sessionId 查询，避免切会话瞬间 DOM 未切换时查到旧会话的 turn 状态。
+    if (threadScrollTurnActive(lock.sessionId)) return false;
     const activeScroller = threadScrollGuardScroller(runtime.activeScroller) || threadScrollGuardScroller(currentThreadScroller());
     if (!activeScroller || element === activeScroller || !activeScroller.contains?.(element)) return false;
     if (threadScrollIsReversed(activeScroller) && shouldBlockThreadScrollAutobottom(activeScroller, 0)) return true;
@@ -28493,6 +28821,9 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     const lock = activeThreadScrollRestoreLock(key);
     const entry = lock || readThreadScrollEntries()[key];
     if (!entry) return;
+    // 模型正在回答期间对该会话彻底放手（含 atBottom 旧格式记录）：
+    // 无论记录是否“在底部”，插件都不与原生流式输出滚动抢控制权（issue #3611）。
+    if (threadScrollTurnActive(key)) return;
     const scroller = currentThreadScroller();
     if (!scroller) return;
     bindThreadScrollListener(scroller);
@@ -28517,6 +28848,11 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     clearThreadScrollRestoreTimers();
     const key = validThreadScrollSessionKey(sessionId);
     if (!threadScrollRestoreEnabled() || !key || userScrollIntentActive() || threadScrollRestoreCancelledForSession(key)) return;
+    // 模型回答期间直接清锁返回，避免延迟同步在流式输出中途重建 3.2s 恢复锁（issue #3611）。
+    if (threadScrollTurnActive(key)) {
+      clearThreadScrollRestoreLock();
+      return;
+    }
     const entry = readThreadScrollEntries()[key];
     if (!entry) {
       clearThreadScrollRestoreLock();
@@ -28525,6 +28861,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     startThreadScrollRestoreLock(key, entry);
     const restoreRevision = (window.__codexThreadScrollRestoreRevision || 0) + 1;
     window.__codexThreadScrollRestoreRevision = restoreRevision;
+    window.__codexThreadScrollRestoreTimersKey = key;
     window.__codexThreadScrollRestoreTimers = codexThreadScrollRestoreDelaysMs.map((delay) => setTimeout(() => {
       if (window.__codexThreadScrollRestoreRevision !== restoreRevision) return;
       restoreThreadScrollPosition(key);
@@ -28964,6 +29301,39 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     }) || null;
   }
 
+  // 把宿主服务包成旧版状态 API 的调用形状：call(method, { params: { key, value } })。
+  // 宿主服务的成员是 RPC stub，返回的操作对象可能带 Symbol.dispose，用完释放。
+  function codexStateCallFromHostServices(host) {
+    const state = host?.applicationState;
+    const settings = host?.settings;
+    if (typeof state?.read !== "function" || typeof state?.write !== "function") return null;
+    const settle = async (operation) => {
+      try {
+        return await operation;
+      } finally {
+        try { operation?.[Symbol.dispose]?.(); } catch {}
+      }
+    };
+    return async (method, request) => {
+      const key = request?.params?.key;
+      const value = request?.params?.value;
+      switch (method) {
+        case "get-global-state":
+          return await settle(state.read(key));
+        case "set-global-state":
+          return await settle(state.write(key, value));
+        case "get-setting": {
+          const all = await settle(settings.readAll());
+          return { value: all?.values?.[key] };
+        }
+        case "set-setting":
+          return await settle(settings.write(key, value));
+        default:
+          throw new Error(`Codex 宿主服务不支持状态方法 ${method}`);
+      }
+    };
+  }
+
   async function codexStateApi() {
     codexStateApiPromise = codexStateApiPromise || (async () => {
       const errors = [];
@@ -28978,6 +29348,15 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
         } catch (error) {
           errors.push(`${assetPrefix}: ${error?.message || String(error)}`);
         }
+      }
+      // rspack 版（26.1201+）不再有 get-global-state 状态函数，全局状态改由宿主服务
+      // applicationState 读写（原生同样是 read(key) -> { value }、write(key, value) -> { success }）。
+      try {
+        const call = codexStateCallFromHostServices(await codexHostServices());
+        if (call) return call;
+        errors.push("host services: applicationState unavailable");
+      } catch (error) {
+        errors.push(`host services: ${error?.message || String(error)}`);
       }
       throw new Error(`Codex 状态 API 不可用 (${errors.join("; ")})`);
     })();
@@ -31117,16 +31496,58 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     return codexThreadContextFromCatalog(runtime, useThreadOverride ? threadId : "", model || catalog.model);
   }
 
-  async function prepareCodexThreadContextStart(method, params, hostId) {
+  const codexColdResumeContexts = new WeakMap();
+
+  async function prepareCodexThreadContextStart(method, params, hostId, originalSendRequest = null) {
     if (hostId !== "local" || !codexPerModelContextEnabled()) return params;
     if (method === "send-cli-request-for-host" && params?.method) {
+      const nestedSend = typeof originalSendRequest === "function"
+        ? (nestedMethod, nestedParams, nestedOptions) => originalSendRequest(
+          method,
+          { ...params, method: nestedMethod, params: nestedParams },
+          nestedOptions,
+        )
+        : null;
       const nested = await prepareCodexThreadContextStart(String(params.method), params.params,
-        modelResponseHostId(params, hostId));
+        modelResponseHostId(params, hostId), nestedSend);
       return nested === params.params ? params : { ...params, params: nested };
     }
-    if (!["thread/start", "thread/fork"].includes(method)) return params;
-    const context = await codexThreadRuntimeContext(params);
-    return context ? { ...params, config: { ...params.config, ...context.config } } : params;
+    if (["thread/start", "thread/fork"].includes(method)) {
+      const context = await codexThreadRuntimeContext(params);
+      return context ? { ...params, config: { ...params.config, ...context.config } } : params;
+    }
+    // #3555：重启后用户点开旧会话，原生先发不带 config 的冷 thread/resume 把线程加载成 idle；
+    // 若未在冷打开时一并写入上下文配置，随后的首轮发送（尤其在未观测到 tokenUsage 或有会话覆盖时）
+    // 会被迫 thread/unsubscribe 并等待 60 秒空闲卸载。这里在确认线程为 notLoaded 时直接随冷 resume 注入。
+    if (method === "thread/resume" && typeof originalSendRequest === "function"
+        && !params?.excludeTurns && !params?.config?.model_context_window) {
+      const { threadId } = codexThreadModelRequestState(method, params);
+      if (!threadId || window.__codexPlusThreadContexts?.has(threadId)) return params;
+      try {
+        const read = await originalSendRequest(
+          "thread/read",
+          { threadId, includeTurns: false },
+          codexManagedSessionRecoveryOptions(),
+        );
+        if (read?.thread?.status?.type !== "notLoaded") return params;
+        const modelHint = String(params?.model || read?.thread?.model || "").trim();
+        const context = await codexThreadRuntimeContext(
+          modelHint ? { ...params, threadId, model: modelHint } : { ...params, threadId },
+          true,
+        );
+        if (!context) return params;
+        const nextParams = { ...params, config: { ...params.config, ...context.config } };
+        codexColdResumeContexts.set(nextParams, {
+          threadId,
+          model: context.model,
+          signature: context.signature,
+        });
+        return nextParams;
+      } catch {
+        return params;
+      }
+    }
+    return params;
   }
 
   function noteCodexThreadRuntimeContext(method, params, result, hostId) {
@@ -31134,6 +31555,17 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     if (method === "send-cli-request-for-host" && params?.method) {
       return noteCodexThreadRuntimeContext(String(params.method), params.params, result,
         modelResponseHostId(params, hostId));
+    }
+    if (method === "thread/resume") {
+      const cold = params ? codexColdResumeContexts.get(params) : null;
+      if (!cold) return;
+      codexColdResumeContexts.delete(params);
+      const actualModel = String(result?.model || result?.thread?.model || "").trim();
+      if (actualModel && actualModel !== cold.model) return;
+      const contexts = window.__codexPlusThreadContexts ||= new Map();
+      contexts.set(cold.threadId, cold.signature);
+      if (contexts.size > 256) contexts.delete(contexts.keys().next().value);
+      return;
     }
     const state = codexThreadModelRequestState(method, params, result);
     if (!state.threadId || !["thread/start", "thread/fork"].includes(method)
@@ -31345,7 +31777,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
         providerRefreshFailed, originalSendRequest, options?.__codexPlusProviderResume, client);
       const connectionParams = await prepareCodexManagedSessionConnection(String(method || ""),
         resumeParams, client.hostId, originalSendRequest);
-      const nextParams = await prepareCodexThreadContextStart(String(method || ""), connectionParams, client.hostId);
+      const nextParams = await prepareCodexThreadContextStart(String(method || ""), connectionParams, client.hostId, originalSendRequest);
       const gatewayGeneration = await prepareCodexGatewayReconnect(String(method || ""), nextParams, client.hostId, originalSendRequest);
       const modelContextRefresh = await refreshCodexThreadModelBeforeTurn(
         client,
@@ -31605,7 +32037,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       // 直接 enqueueRequest → createRequest，所以统一挂在下面的 createRequest 上，每个请求只经过一次。
       const connectionParams = await prepareCodexManagedSessionConnection(String(method || ""),
         resumeParams, client.hostId, originalSendRequest.bind(client));
-      const nextParams = await prepareCodexThreadContextStart(String(method || ""), connectionParams, client.hostId);
+      const nextParams = await prepareCodexThreadContextStart(String(method || ""), connectionParams, client.hostId, originalSendRequest.bind(client));
       const gatewayGeneration = await prepareCodexGatewayReconnect(String(method || ""), nextParams, client.hostId, originalSendRequest.bind(client));
       const modelContextRefresh = await refreshCodexThreadModelBeforeTurn(
         client,
@@ -31723,6 +32155,12 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     const patch = async () => {
       try {
         const { modules, candidates, sources, discovery } = await loadAppServerRequestCandidates();
+        if (discovery === "rspack") {
+          // rspack 版没有可打补丁的导出实例，由原型补丁接管；只停掉这一层，不算失败、不重试。
+          appServerModelRequestPatchDisabled = true;
+          sendCodexPlusDiagnostic("model_app_server_request_patch_skipped", { reason: "rspack_prototype_patch_only" });
+          return;
+        }
         if (modules.length === 0) {
           noteAppServerModelRequestPatchMiss("model_app_server_request_patch_skipped", {
             reason: "app_server_request_assets_missing",
@@ -34827,6 +35265,13 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
 
   async function refreshRecentConversationsForHost() {
     try {
+      // 26.1201+（rspack）：manager 搬进了宿主进程，旧的 refresh-recent-conversations-for-host 消息已没有，
+      // 改调宿主 facade 的 refreshRecentConversations（原生删除、导入后刷新列表也是这一个）。
+      if (typeof codexRspackRuntime === "function" && await codexRspackRuntime()) {
+        const client = await codexPlusAppServerClient("local");
+        await client.refreshRecentConversations();
+        return true;
+      }
       const signals = await loadOptionalCodexAppModule("app-server-manager-signals-");
       const sendRequest = Object.values(signals || {}).find((candidate) => {
         if (typeof candidate !== "function") return false;
@@ -35379,7 +35824,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
           // 也按规范 uuid 记下，侧栏重建出的同一会话照样隐藏（#2671）。
           hiddenRowIds = hideDeletedSessionRows(rawThreadId, ref.session_id);
           const refreshed = await refreshRecentConversationsForHost();
-          // 新版 Codex 已没有重读列表的请求，缓存里仍留着这条会话，只能靠上面的隐藏兜底。
+          // 刷新不可用时缓存里仍留着这条会话，只能靠上面的隐藏兜底。
           if (!refreshed) sendCodexPlusDiagnostic("delete_session_list_refresh_unavailable", {});
         }
         showToast(navigationNotice || result.message || "删除成功", {
@@ -36039,10 +36484,21 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       && typeof signal.resolve === "function" && typeof signal.read === "function" ? signal : null;
   }
 
+  // Codex 26.1201 起（rspack）会话管理器挪到 RPC 另一侧：渲染进程里没有带 `Missing default AppServerManager`
+  // 守卫的 raw manager family，也拿不到 pagination.itemPagination / updateConversationState；
+  // 轮次条目改由原生分页加载（historyMode: "paginated"），RPC 快照里的轮次连 itemsPagination 都没有。
+  // 这里明确停用并报告原因，不再按旧接口去找（也不碰页面）。
+  // 旧版能按前缀找到 app-initial，同步短路，不多等一拍（导航取消依赖同步读取目标会话）。
+  function historyTurnRecoveryMaybeRspack() {
+    return typeof codexRspackRuntime === "function" && !codexAppAssetUrl("app-initial-");
+  }
+
   async function discoverHistoryTurnRecoveryApi() {
     const module = await loadOptionalCodexAppModule("app-initial-");
     if (!module) return null;
     const url = codexAppAssetUrl("app-initial-") || await codexAppAssetUrlFromScriptText("app-initial-");
+    // rspack 版（26.1201+）拿到的是模块袋，没有 app-initial 源码可解析；管理器也已挪到主进程，不在这里接管。
+    if (!url) return null;
     const parsed = new URL(url);
     if (parsed.protocol !== "app:" || parsed.hostname !== "-" || !/^\/assets\/app-initial-[^/]+\.js$/.test(parsed.pathname)) return null;
     const controller = new AbortController();
@@ -36211,6 +36667,9 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     ledger.flight = state;
     const deadline = Date.now() + 12000;
     try {
+      if (historyTurnRecoveryMaybeRspack() && await codexRspackRuntime().catch(() => null)) {
+        return { ...result, status: "unavailable", reason: "native_history_paginated" };
+      }
       const target = historyTurnRecoveryTarget();
       if (!target) return { ...result, reason: document.hidden ? "window_hidden"
         : /[?&]initialRoute=/.test(window.location.search) ? "unsupported_window" : "no_local_thread" };
@@ -37082,8 +37541,26 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     return codexPlusSettings().sideChatSave === true && !globalThis.__codexPlusBuiltinInactive?.has("side-chat-save");
   }
 
-  async function sideChatSource(sourceId, boundary = {}) {
-    const result = await postJson("/side-chat/source", { host_id: "local", source_id: sourceId, ...boundary });
+  const sideChatSourceForkTimeoutMs = 3000;
+
+  async function sideChatSource(sourceId, boundary = {}, timeoutMs = 0) {
+    const request = postJson("/side-chat/source", { host_id: "local", source_id: sourceId, ...boundary });
+    let result;
+    if (timeoutMs > 0 && typeof setTimeout === "function") {
+      let timer = null;
+      try {
+        result = await Promise.race([
+          request,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(Error("读取主会话历史超时")), timeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer !== null && typeof clearTimeout === "function") clearTimeout(timer);
+      }
+    } else {
+      result = await request;
+    }
     if (result?.status !== "ok" || (!result.source_ref && typeof result.content !== "string")) {
       throw Error(result?.message || "无法读取主会话历史");
     }
@@ -37113,9 +37590,10 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     if (!sideChatSaveEnabled() || method !== "thread/fork" || params?.ephemeral !== true) return send();
     let source, error;
     try {
+      // 给分叉前的采源加时间上限：主会话极大或磁盘繁忙时不能卡住原生 thread/fork（#3615）。
       source = await sideChatSource(params.threadId, {
         last_turn_id: params.lastTurnId, before_turn_id: params.beforeTurnId,
-      });
+      }, sideChatSourceForkTimeoutMs);
     } catch (reason) {
       // 采集失败不阻止原生旁支创建；保存时明确报错，不用最新主历史冒充原副本。
       error = reason.message;
@@ -37128,13 +37606,15 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
 
   function sideChatTurns(conversation) {
     const history = conversation.turnHistory;
-    if (history?.kind === "canonical" && history.history.isComplete !== true) {
+    // 旧版包一层 { kind: "canonical", history }；26.1201 起 RPC 快照里 turnHistory 直接就是历史对象。
+    const canonical = history?.kind === "canonical" ? history.history
+      : Array.isArray(history?.islands) && history.entitiesByKey ? history : null;
+    if (canonical && canonical.isComplete !== true) {
       throw Error("旁支历史尚未完整加载，暂不能保存");
     }
     if (conversation.turnsPagination?.hasLoadedOldest === false) {
       throw Error("旁支历史尚未完整加载，暂不能保存");
     }
-    const canonical = history?.kind === "canonical" ? history.history : null;
     const cached = canonical
       ? canonical.islands.flatMap(island => island.entries.map(entry => canonical.entitiesByKey[entry.value]).filter(Boolean))
       : [];
@@ -37155,9 +37635,106 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     return turns.map(({ turnId, status, error, items }) => ({ turnId, status, error, items }));
   }
 
+  // Codex 26.1201 起（rspack）会话管理器挪到 RPC 另一侧：没有 getForHostId 注册表，渲染进程里拿不到本地 manager。
+  // 改用原生取管理器的入口 V(scope, hostId)（与原生 setThreadGoal 等调用同一个），返回跨进程 RPC stub，
+  // 方法都要 await，hostId 也不是字符串。这里包成一个和旧 manager 同名方法的适配器，保存流程两边共用。
+  function sideChatRpcGetter(runtime) {
+    if (sideChatSaveState.rpcGetter) return sideChatSaveState.rpcGetter;
+    const marker = "AppServerManager RPC is unavailable for hostId:";
+    const candidates = new Set();
+    for (const { exports } of codexRspackModulesWithSource(runtime, source => source.includes(marker))) {
+      let keys = [];
+      try { keys = Object.keys(exports); } catch { continue; }
+      for (const key of keys) {
+        let value, text = "";
+        try { value = exports[key]; } catch { continue; }
+        if (typeof value !== "function") continue;
+        try { text = Function.prototype.toString.call(value); } catch { continue; }
+        // 原生 getter 是千把字的小函数；同模块里的 manager 工厂、类定义体量大得多。
+        if (text.length < 4000 && text.includes(".forHost(") && text.includes(marker)) candidates.add(value);
+      }
+    }
+    if (candidates.size !== 1) return null;
+    sideChatSaveState.rpcGetter = candidates.values().next().value;
+    return sideChatSaveState.rpcGetter;
+  }
+
+  function sideChatAppScope() {
+    const cached = sideChatSaveState.scope?.deref();
+    if (cached) return cached;
+    const stack = [window.__codexRoot?._internalRoot?.current], seen = new Set();
+    while (stack.length && seen.size < 50000) {
+      const fiber = stack.pop();
+      if (!fiber || seen.has(fiber)) continue;
+      seen.add(fiber);
+      if (fiber.sibling) stack.push(fiber.sibling);
+      if (fiber.child) stack.push(fiber.child);
+      for (let hook = fiber.memoizedState, count = 0; hook && count++ < 2000; hook = hook.next) {
+        const scope = Array.isArray(hook.memoizedState) ? hook.memoizedState[0] : hook.memoizedState?.current;
+        if (typeof scope?.get === "function" && scope.scope?.__scopeBrand === "AppScope") {
+          sideChatSaveState.scope = new WeakRef(scope);
+          return scope;
+        }
+      }
+    }
+    return null;
+  }
+
+  function sideChatRpcManager(stub) {
+    // 项目归属走宿主服务 threadProjectAssignments（原生 fork 登记归属用的同一个）；
+    // 归属是 { assignment, projectless } 成员关系，项目会话和「此计算机」会话都要照搬。
+    const memberships = async () => {
+      const host = await codexHostServices();
+      const store = Object.hasOwn(host, "threadProjectAssignments") ? host.threadProjectAssignments : null;
+      if (!store) throw Error("当前 Codex 版本无法登记项目归属，原旁支已保留");
+      return store;
+    };
+    const readMembership = async (store, id) => {
+      const value = await store.readMemberships();
+      if (!value || typeof value.assignments !== "object" || !Array.isArray(value.projectlessThreadIds)) {
+        throw Error("当前 Codex 版本无法读取项目归属，原旁支已保留");
+      }
+      return { assignment: value.assignments[id] ?? null, projectless: value.projectlessThreadIds.includes(id) };
+    };
+    return {
+      rpc: true,
+      getConversation: id => stub.getConversation(id),
+      getThreadExecutionState: id => stub.getThreadExecutionState(id),
+      sendRequest: (method, params) => stub.sendRequest(method, params),
+      setThreadTitle: (id, title) => stub.setThreadTitle(id, title),
+      refreshRecentConversations: () => stub.refreshRecentConversations(),
+      // 分叉命名只用到 id / forkedFromId / title；原生也是用这份清单给分叉编号。
+      async getRecentConversations() {
+        const entries = await stub.getForkTitleEntries();
+        return [...new Map((Array.isArray(entries) ? entries : [])
+          .map(entry => [entry.conversationId, { id: entry.conversationId, forkedFromId: entry.forkedFromId, title: entry.title }]))
+          .values()];
+      },
+      getThreadProjectAssignment: async id => readMembership(await memberships(), id),
+      async saveThreadMembership(id, membership) {
+        const store = await memberships();
+        if (membership.assignment) await store.setAssignment({ threadId: id, assignment: membership.assignment });
+        if (membership.projectless) await store.setProjectless({ threadId: id, projectless: true });
+        const actual = await readMembership(store, id);
+        if (actual.projectless !== membership.projectless
+          || actual.assignment?.projectKind !== membership.assignment?.projectKind
+          || actual.assignment?.projectId !== membership.assignment?.projectId) {
+          throw Error("新会话的项目归属校验失败，原旁支已保留");
+        }
+      },
+    };
+  }
+
   async function sideChatManager() {
     const cached = sideChatSaveState.manager?.deref();
     if (cached && cached.requestClient?.disposed !== true) return cached;
+    const runtime = typeof codexRspackRuntime === "function" ? await codexRspackRuntime() : null;
+    if (runtime) {
+      const getter = sideChatRpcGetter(runtime), scope = getter && sideChatAppScope();
+      if (!scope) throw Error("当前 Codex 版本的旁支接口尚未就绪");
+      // stub 断线后会换新的，每次现取；V 和 scope 可以缓存。
+      return sideChatRpcManager(getter(scope, "local"));
+    }
     if (sideChatSaveState.resolving) return sideChatSaveState.resolving;
     sideChatSaveState.resolving = (async () => {
       const module = await loadOptionalCodexAppModule("app-shared-");
@@ -37190,7 +37767,42 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     return sideChatSaveState.resolving;
   }
 
+  // 26.1201 起请求不再经过渲染进程，codex/exchange 看不到原生 thread/fork，只能在旁支标签出现时补采。
+  // 原生旁支分叉不带轮次边界（复制分叉那一刻的整份主历史），所以这里不截轮次，固定此刻的主历史长度和校验值，
+  // 再要求每一行都不晚于旁支创建时间（createdAt 按秒取整，放宽到同一秒内）：主会话之后的新内容会让采集失败，
+  // 保存时明确报错，不用更新过的主历史冒充原副本。
+  function captureSideChatSource(conversation) {
+    const id = conversation.id;
+    if (sideChatSaveState.entries.has(id)) return;
+    const entry = {};
+    sideChatSaveState.entries.set(id, entry);
+    // 旁支关闭的通知同样看不到，只按数量淘汰最早且不在保存中的记录。
+    for (const [key, value] of sideChatSaveState.entries) {
+      if (sideChatSaveState.entries.size <= 64) break;
+      if (key !== id && !value.busy) sideChatSaveState.entries.delete(key);
+    }
+    entry.capture = (async () => {
+      try {
+        if (!conversation.forkedFromId || !Number.isFinite(conversation.createdAt)) {
+          throw Error("这条旁支缺少主会话信息，无法保存");
+        }
+        const source = await sideChatSource(conversation.forkedFromId, { latest_timestamp: true });
+        const latest = source.latest_timestamp_ms;
+        if (!Number.isFinite(latest) || latest >= conversation.createdAt + 1000) {
+          throw Error("旁支创建后主历史已有变化，无法准确恢复原分叉位置；原旁支未改动");
+        }
+        delete source.latest_timestamp_ms;
+        entry.source = source;
+      } catch (error) {
+        entry.error = error.message || "无法读取主会话历史";
+      } finally {
+        delete entry.capture;
+      }
+    })();
+  }
+
   async function sideChatSavedSource(conversation, entry) {
+    if (entry.capture) await entry.capture;
     // 旧版大小限制导致的采集失败，可以按旧旁支的时间校验重新读取。
     if (/^(会话文件超过分享大小限制|主会话历史超过 16 MiB 上限)$/.test(entry.error || "")) delete entry.error;
     if (entry.error) throw Error(entry.error);
@@ -37233,6 +37845,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
 
   async function assignSavedSideChat(manager, id, assignment) {
     if (assignment == null) return;
+    if (manager.rpc) return manager.saveThreadMembership(id, assignment);
     // 原生 fork 同时登记项目归属；cwd 和显示名称都不能替代项目 ID。
     if (typeof manager.runtimeSettings?.saveThreadProjectAssignment === "function") {
       await manager.runtimeSettings.saveThreadProjectAssignment({ threadId: id, assignment });
@@ -37312,7 +37925,8 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     try {
       if (!sideChatSaveEnabled()) throw Error("旁支保存功能已关闭");
       const manager = await sideChatManager();
-      const conversation = manager.getConversation(id);
+      // 旧版 manager 同步返回；26.1201 的 RPC 适配器返回 Promise，统一 await。
+      const conversation = await manager.getConversation(id);
       const turns = JSON.parse(JSON.stringify(sideChatSaveReady(conversation)));
       const fingerprint = JSON.stringify(turns);
       const source = await sideChatSavedSource(conversation, entry);
@@ -37322,7 +37936,8 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
         entry.saveId = crypto.randomUUID();
         entry.savedAt = new Date().toISOString();
         entry.written = null;
-        entry.savedName = sideChatForkTitle(manager.getConversation(source.source_id), manager.getRecentConversations());
+        entry.savedName = sideChatForkTitle(await manager.getConversation(source.source_id),
+          await manager.getRecentConversations());
       }
       if (!entry.written) {
         const result = await postJson("/side-chat/save", {
@@ -37342,11 +37957,14 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       await assignSavedSideChat(manager, target.session_id, assignment);
       const savedName = entry.savedName;
       if (savedName) await manager.setThreadTitle(target.session_id, savedName);
-      await refreshRecentConversationsForHost();
+      if (manager.rpc) await manager.refreshRecentConversations();
+      else await refreshRecentConversationsForHost();
       const opened = await openSavedSideChat(target.session_id);
       // 保存期间若用户又发了一条消息，只保留当前副本，不关闭有新增内容的原旁支。
       let unchanged = false;
-      try { unchanged = JSON.stringify(sideChatSaveReady(manager.getConversation(id))) === fingerprint; } catch {}
+      try { unchanged = JSON.stringify(sideChatSaveReady(await manager.getConversation(id))) === fingerprint; } catch {}
+      // 26.1201 起旁支标签属于主会话页面，打开新会话后标签已不在 DOM 里，这里找不到也就不关：
+      // 原旁支留在主会话里，由用户自己关（原生关闭会先弹「将被删除」确认）。
       if (opened && unchanged) {
         const tab = sideChatTabs().find(tab => tab.getAttribute("data-tab-id") === `sidechat:${id}`);
         const close = [...tab?.querySelectorAll('button[aria-label]') || []]
@@ -37368,14 +37986,28 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       document.querySelectorAll(sideChatSaveSelector).forEach(button => button.remove());
       return;
     }
-    if (!tabs.length || sideChatSaveState.scanning) return;
+    if (!tabs.length) return;
+    if (sideChatSaveState.scanning) {
+      sideChatSaveState.rescan = true;
+      return;
+    }
+    // RPC 版每读一次会话都要跨进程，流式回复期间页面扫描很密：同一时间只跑一轮，至少隔 500ms，
+    // 期间来的扫描合并成结束后的一轮补扫，保证最后一次状态变化之后一定会再刷新一次。
+    // 旧版 manager 是本地对象，不限速。
+    const wait = sideChatSaveState.lastScanRpc ? Math.max(0, sideChatSaveState.lastScanAt + 500 - Date.now()) : 0;
     sideChatSaveState.scanning = true;
-    void sideChatManager().then(manager => {
+    sideChatSaveState.rescan = false;
+    const delay = wait ? new Promise(resolve => setTimeout(resolve, wait)) : Promise.resolve();
+    void delay.then(sideChatManager).then(async manager => {
+      sideChatSaveState.lastScanAt = Date.now();
+      sideChatSaveState.lastScanRpc = manager.rpc === true;
       if (!sideChatSaveEnabled()) return;
       for (const tab of sideChatTabs()) {
         const id = tab.getAttribute("data-tab-id").slice(9);
-        const conversation = manager.getConversation(id);
+        let conversation = null;
+        try { conversation = await manager.getConversation(id); } catch {}
         if (conversation?.sideConversation !== true || conversation.hostId !== "local") continue;
+        if (manager.rpc && conversation.ephemeral === true) captureSideChatSource(conversation);
         let button = tab.querySelector(sideChatSaveSelector);
         if (!button) {
           button = document.createElement("button");
@@ -37408,13 +38040,17 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
         button.removeAttribute("title");
         if (button.dataset.codexActionLabel !== reason) button.dataset.codexActionLabel = reason;
       }
-    }).catch(() => {}).finally(() => { sideChatSaveState.scanning = false; });
+    }).catch(() => {}).finally(() => {
+      sideChatSaveState.scanning = false;
+      if (sideChatSaveState.rescan) refreshSideChatSaveButtons();
+    });
   }
 
   if (window.__CODEX_PLUS_TEST_SIDE_CHAT__) {
     window.__codexPlusSideChatTest = { send: sendCodexSideChatNativeRequest, turns: sideChatTurns,
       ready: sideChatSaveReady, source: sideChatSavedSource, verify: verifySavedSideChat, title: sideChatForkTitle,
-      save: saveSideChat, refresh: refreshSideChatSaveButtons, tabs: sideChatTabs, state: sideChatSaveState };
+      save: saveSideChat, refresh: refreshSideChatSaveButtons, tabs: sideChatTabs, state: sideChatSaveState,
+      capture: captureSideChatSource, rpcManager: sideChatRpcManager, rpcGetter: sideChatRpcGetter };
   }
   // 微信写入与桌面目录使用不同的 app-server；只通知同 home/SQLite 的持久线程。
   // 复用设置心跳，重注入沿用已处理版本，不另起计时器或扫描 DOM。
@@ -37473,33 +38109,18 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     const hasKeys = (value) => value && typeof value === "object"
       && typeof value.APP_SERVER_PROJECT_ID_BY_LEGACY_PROJECT_ID_BY_HOST === "string"
       && typeof value.THREAD_PROJECT_ASSIGNMENTS === "string";
-    const legacy = Object.values(await loadOptionalCodexAppModule("app-shared-") || {});
-    const services = legacy.filter(hasCatalog);
-    const keys = legacy.filter(hasKeys);
-    const clients = legacy.filter((value) => typeof value === "function"
-      && Object.hasOwn(value, "prototype") && Object.hasOwn(value, "getInstance")
-      && typeof value.getInstance === "function"
-      && ["post", "sendRequest", "onFetchResponse", "cancelStream"]
-        .every((method) => typeof value.prototype?.[method] === "function"));
-    if (services.length === 1 && keys.length === 1 && clients.length === 1) {
-      return {
-        services: services[0], keys: keys[0], rspack: false,
-        readState: async (key) => {
-          const response = await clients[0].getInstance().post("vscode://codex/get-global-state", JSON.stringify({ key }));
-          if (!response?.body || !Object.hasOwn(response.body, "value")) throw Error("原生状态暂不可读");
-          return response.body.value;
-        },
-      };
-    }
-    // Rspack 的服务通过已初始化的模块缓存导出。不运行模块工厂，也不依赖哈希或压缩 ID。
-    for (const { src } of document.querySelectorAll('script[type="module"][src]')) {
-      if (!/^app:\/\/-\/assets\/\d+\.[a-f\d]+\.js$/.test(src)) continue;
-      const { __webpack_require__: runtime } = await import(src);
-      if (!runtime?.c) continue;
-      const modules = Object.values(runtime.c).map(({ exports }) => exports);
-      const hosts = modules.filter((module) => module && Object.hasOwn(module, "appServices")
-        && Object.hasOwn(module, "setAppServices") && hasCatalog(module.appServices));
-      if (hosts.length !== 1) continue;
+    // Rspack（26.1201+）的服务通过已初始化的模块缓存导出。不运行模块工厂，也不依赖哈希或压缩 ID。
+    // 先走这条：模块袋里也有旧版那几样形状，落进下面的旧分支会改用已失效的 vscode:// 状态接口。
+    const runtime = await codexRspackRuntime();
+    if (runtime) {
+      const hosts = codexRspackModuleExports(runtime).filter((module) => {
+        try {
+          return Object.hasOwn(module, "appServices") && Object.hasOwn(module, "setAppServices") && hasCatalog(module.appServices);
+        } catch {
+          return false;
+        }
+      });
+      if (hosts.length !== 1) throw Error("原生会话目录暂不可用");
       const services = hosts[0].appServices;
       const keys = {
         APP_SERVER_PROJECT_ID_BY_LEGACY_PROJECT_ID_BY_HOST: "app-server-project-id-by-legacy-project-id-by-host",
@@ -37516,6 +38137,24 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
           const state = await services.applicationState.read(key);
           if (!Object.hasOwn(state, "value")) throw Error("原生状态暂不可读");
           return state.value;
+        },
+      };
+    }
+    const legacy = Object.values(await loadOptionalCodexAppModule("app-shared-") || {});
+    const services = legacy.filter(hasCatalog);
+    const keys = legacy.filter(hasKeys);
+    const clients = legacy.filter((value) => typeof value === "function"
+      && Object.hasOwn(value, "prototype") && Object.hasOwn(value, "getInstance")
+      && typeof value.getInstance === "function"
+      && ["post", "sendRequest", "onFetchResponse", "cancelStream"]
+        .every((method) => typeof value.prototype?.[method] === "function"));
+    if (services.length === 1 && keys.length === 1 && clients.length === 1) {
+      return {
+        services: services[0], keys: keys[0], rspack: false,
+        readState: async (key) => {
+          const response = await clients[0].getInstance().post("vscode://codex/get-global-state", JSON.stringify({ key }));
+          if (!response?.body || !Object.hasOwn(response.body, "value")) throw Error("原生状态暂不可读");
+          return response.body.value;
         },
       };
     }
@@ -39396,6 +40035,20 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
   /** 中间件链名 → 中间件数组，按 order、再按注册先后排序。 */
   const codexPlusExtensionInterceptors = new Map();
   let codexPlusExtensionInterceptorSeq = 0;
+
+  /**
+   * `codex/exchange` 挂在页面里 app-server 请求客户端的 sendRequest 补丁上。Codex 26.1201 起（rspack 分块）
+   * 请求在宿主进程里发出、不经过页面，这条链不会再被调用；只有 RPC 层的 `codex/request` 还拦得到。
+   * 在新版上注册时给第三方拓展记一条错误，免得作者以为挂上了。内置的侧聊保存在新版另有补采路径，不提示。
+   */
+  function codexPlusWarnRetiredExchange(scriptKey) {
+    if (!scriptKey || String(scriptKey).startsWith("builtin:") || typeof codexRspackRuntime !== "function") return;
+    void Promise.resolve().then(() => codexRspackRuntime()).then((runtime) => {
+      if (!runtime) return;
+      codexPlusMarkExtensionFailure(scriptKey,
+        "codex/exchange 在 Codex 26.1201 及更新版本上不再生效（请求不经过页面），请改用 codex/request");
+    }).catch(() => {});
+  }
   /** 存活的拓展实例，供诊断查看。 */
   const codexPlusExtensionInstances = new Set();
 
@@ -39635,8 +40288,23 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
   // app-shared-*，导出名每次构建都变。旧逻辑只按块名和数字分块找，全部落空后报
   // 「版本不兼容」。改为按能力识别：遍历候选 ESM 块的全部导出，认「scope.get 出来的
   // 值带 forHost」的那一个。块名只做排序提示，不影响正确性。
-  const codexPlusAppServerModuleHints = ["app-shared-", "app-initial-", "app-main-", "app-primary-", "index.client-", "chatg"];
-  const codexPlusAppServerModuleScanLimit = 16;
+  const codexPlusAppServerModuleHints = ["app-shared-", "app-initial-", "app-main-", "app-primary-", "index.client-", "index-", "main-", "chatg"];
+  const codexPlusAppServerModuleScanLimit = 32;
+
+  function codexPlusFallbackNativeHostClient(hostId) {
+    if (typeof window === "undefined") return null;
+    const registry = window.__codexPlusNativeHostClients;
+    if (!(registry instanceof Map)) return null;
+    const entry = registry.get(hostId);
+    if (!entry || entry.getterBound) return null;
+    const client = entry.ref?.deref?.();
+    if (!client || client.disposed === true || typeof client.sendRequest !== "function") {
+      registry.delete(hostId);
+      return null;
+    }
+    if (typeof client.hostId === "string" && client.hostId !== hostId) return null;
+    return client;
+  }
 
   function codexPlusAppServerModuleRank(url) {
     const name = (url.split("/").pop() || "").toLowerCase();
@@ -39688,7 +40356,11 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
         scope = codexPlusFindAppScope();
       }
     }
-    if (!scope) throw new Error("Codex 界面还没准备好，稍后再试");
+    if (!scope) {
+      const fallback = codexPlusFallbackNativeHostClient(hostId);
+      if (fallback) return fallback;
+      throw new Error("Codex 界面还没准备好，稍后再试");
+    }
     const managerFrom = (atom) => {
       try {
         const manager = scope.get(atom);
@@ -39699,7 +40371,33 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     };
     let manager = codexPlusManagerAtom ? managerFrom(codexPlusManagerAtom) : null;
     if (!manager) {
-      // 优先按能力识别：遍历 ESM 块导出，认 scope.get 出来带 forHost 的值。
+      // rspack 版（26.1201+）和旧版 webpack 数字分块（2.6.2 及更早）：从运行时的已初始化模块缓存里，
+      // 只在工厂源码带 manager 报错文案的模块中找原子（不对任意导出盲调 scope.get）。
+      // 26.1201 的 manager 是跨进程 RPC stub，forHost 返回的客户端同样是 stub，下游按 stub 使用。
+      const runtime = await codexRspackRuntime();
+      const modules = runtime ? codexRspackModulesWithSource(runtime, (source) =>
+        source.includes("AppServerManager RPC is unavailable for hostId:") && source.includes(".forHost(")) : [];
+      for (const { exports } of modules) {
+        let values = [];
+        try {
+          values = Object.values(exports);
+        } catch {
+          continue;
+        }
+        for (const value of values) {
+          // 原子是对象；函数导出（如 V(scope, hostId)）交给 scope.get 可能被当成派生计算执行，跳过。
+          if (!value || typeof value !== "object") continue;
+          manager = managerFrom(value);
+          if (manager) {
+            codexPlusManagerAtom = value;
+            break;
+          }
+        }
+        if (manager) break;
+      }
+    }
+    if (!manager) {
+      // 旧版 ESM 分块：按能力识别，遍历候选块的导出，认 scope.get 出来带 forHost 的值。
       const found = await codexPlusFindManagerByCapability(scope, managerFrom);
       if (found.manager) {
         manager = found.manager;
@@ -39711,32 +40409,8 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
         });
       }
     }
-    if (!manager) {
-      // 回退：旧版 webpack 数字分块（兼容 2.6.2 及更早）。
-      const entries = Array.from(document.scripts || []).map((script) => script.src)
-        .filter((url) => /\/assets\/\d+\.[a-f\d]+\.js$/.test(url));
-      for (const url of entries) {
-        const runtime = (await import(url)).__webpack_require__;
-        if (!runtime?.c || !runtime?.m) continue;
-        for (const [key, factory] of Object.entries(runtime.m)) {
-          if (typeof factory !== "function" || !runtime.c[key]) continue;
-          const source = Function.prototype.toString.call(factory);
-          if (!source.includes("AppServerManager RPC is unavailable for hostId:") || !source.includes(".forHost(")) continue;
-          for (const value of Object.values(runtime.c[key].exports || {})) {
-            if (!value || (typeof value !== "object" && typeof value !== "function")) continue;
-            manager = managerFrom(value);
-            if (manager) {
-              codexPlusManagerAtom = value;
-              break;
-            }
-          }
-          if (manager) break;
-        }
-        if (manager) break;
-      }
-    }
-    if (!manager) {
-      // 最后回退：只试 app-initial-（旧版 ESM 布局）。
+    if (!manager && !(await codexRspackRuntime())) {
+      // 最后回退：只试 app-initial-（旧版 ESM 布局）。rspack 版拿到的是整袋导出，不能逐个 scope.get。
       const module = await loadOptionalCodexAppModule("app-initial-");
       for (const value of Object.values(module || {})) {
         if (!value || (typeof value !== "object" && typeof value !== "function")) continue;
@@ -39747,7 +40421,13 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
         }
       }
     }
-    if (!manager) throw new Error("没有找到 Codex 的 app-server 连接（Codex 版本不兼容）");
+    if (!manager) {
+      // 原型补丁（70-model-catalog）已在首次请求时把存活的原生 AppServerClient 记入注册表：
+      // 旧版 Codex 若分块命名/数量变化导致扫不到 manager 原子，直接复用已捕获的原生客户端（issue #3577）。
+      const fallback = codexPlusFallbackNativeHostClient(hostId);
+      if (fallback) return fallback;
+      throw new Error("没有找到 Codex 的 app-server 连接（Codex 版本不兼容）");
+    }
     // 只有真正拿到有效 manager 的 scope 才写入缓存，坏 scope 不会污染后续请求。
     codexPlusLastAppScope = scope;
     const client = manager.forHost(hostId);
@@ -39778,7 +40458,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     if (state.pending || state.handle || Date.now() < state.retryAt) return state.pending;
     state.pending = (async () => {
       const client = await codexPlusAppServerClient("local");
-      if (!codexPerModelContextEnabled()) return;
+      if (!codexPerModelContextEnabled() || typeof client?.subscribe !== "function") return;
       const subscription = client.subscribe({
         type: "notification",
         key: { hostId: "local" },
@@ -40907,6 +41587,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
         const chain = [...(codexPlusExtensionInterceptors.get(name) || []), item];
         chain.sort((left, right) => left.order - right.order || left.seq - right.seq);
         codexPlusExtensionInterceptors.set(name, chain);
+        if (name === "codex/exchange") codexPlusWarnRetiredExchange(scriptKey);
         return track(() => {
           const rest = (codexPlusExtensionInterceptors.get(name) || []).filter((entry) => entry !== item);
           if (rest.length) codexPlusExtensionInterceptors.set(name, rest);
@@ -41122,6 +41803,8 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
   const codexPlusRpcCreationFailures = window.__codexPlusRpcCreationFailures ||= new WeakMap();
   const codexPlusRpcResumeGates = window.__codexPlusRpcResumeGates ||= new WeakMap();
   const codexPlusRpcTurnCache = new Map();
+  // startConversation 原帧 → 发出时的参数与连接代数，回包到了按会话 id 记下（见 codexPlusRpcNoteConversationStart）。
+  const codexPlusRpcStartRecords = new WeakMap();
   const codexPlusRpcTurnCacheLimit = 64;
   const codexPlusRpcHostReceivers = window.__codexPlusRpcHostReceivers
     ||= new WeakMap();
@@ -41460,11 +42143,19 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     }
     const ordinal = ++tracker.count;
     const expr = frame[1];
-    if (typeof codexPlusPluginNativeRpcHandler !== "function" || !Array.isArray(expr) || expr[0] !== "pipeline"
-        || !Array.isArray(expr[2]) || expr[2].length !== 1 || expr[2][0] !== "sendRequest" || !Array.isArray(expr[3])
-        || typeof expr[3][0] !== "string" || !expr[3][0].startsWith("plugin/")) return;
-    const handler = codexPlusPluginNativeRpcHandler(expr[3][0], codexPlusRpcDecode(expr[3][1]),
-      codexPlusRpcReceiverHost(port, expr));
+    if (!Array.isArray(expr) || expr[0] !== "pipeline" || !Array.isArray(expr[2]) || expr[2].length !== 1
+        || !Array.isArray(expr[3])) return;
+    let handler = null;
+    if (expr[2][0] === "startConversation") {
+      // 新会话 id 只在 startConversation 的回包里；不改回包，只把发出时的连接快照记到这个会话上。
+      if (!codexPlusRpcWantsStartNotes(codexPlusRpcReceiverHost(port, expr))) return;
+      handler = { extend: (result) => { codexPlusRpcNoteConversationStart(frame, result); return null; } };
+    } else {
+      if (typeof codexPlusPluginNativeRpcHandler !== "function" || expr[2][0] !== "sendRequest"
+          || typeof expr[3][0] !== "string" || !expr[3][0].startsWith("plugin/")) return;
+      handler = codexPlusPluginNativeRpcHandler(expr[3][0], codexPlusRpcDecode(expr[3][1]),
+        codexPlusRpcReceiverHost(port, expr));
+    }
     if (!handler) return;
     const now = Date.now();
     // 回包一直没来的登记项顺手清掉，不另起定时器。
@@ -41589,12 +42280,51 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     return plan;
   }
 
+  /**
+   * 新会话要不要做起点准备：聚合受管连接（固定本地受管 provider）和本地服务连接代数记录。
+   * 旧版由请求客户端补丁在 thread/start / prewarm 上做；26.1201 起页面只发 startConversation，
+   * 宿主把它的 config 并进 thread/start，所以在这里改参数，回包到了再按会话 id 记下。
+   */
+  function codexPlusRpcWantsStartNotes(hostId) {
+    if (hostId !== "local") return false;
+    return (typeof codexManagedSessionConnection === "function" && !!codexManagedSessionConnection())
+      || (typeof codexRemoteSessionActiveProfile === "function"
+        && codexRemoteSessionActiveProfile()?.relayMode === "aggregate")
+      || (typeof codexGatewayRecoveryEnabled === "function" && codexGatewayRecoveryEnabled());
+  }
+
+  async function codexPlusRpcPrepareConversationStart(params, hostId) {
+    // 和旧版预创建一致：聚合模式先刷新一次受管连接，避免用页面加载时的旧端口。
+    if (hostId === "local" && window.__codexSessionDeleteBridge && typeof loadBackendSettingsState === "function"
+        && typeof codexRemoteSessionActiveProfile === "function"
+        && codexRemoteSessionActiveProfile()?.relayMode === "aggregate") {
+      await loadBackendSettingsState(codexAppServerPreparationTimeoutMs);
+    }
+    return typeof applyCodexManagedSessionConnection === "function"
+      ? applyCodexManagedSessionConnection("thread/start", params, hostId) : params;
+  }
+
+  function codexPlusRpcNoteConversationStart(frame, result) {
+    const record = codexPlusRpcStartRecords.get(frame);
+    const threadId = result?.conversationId;
+    if (!record || typeof threadId !== "string" || !threadId) return;
+    codexPlusRpcStartRecords.delete(frame);
+    const started = { thread: { id: threadId } };
+    if (typeof noteCodexGatewayThreadStart === "function") {
+      noteCodexGatewayThreadStart("thread/start", record.params, started, "local", record.generation);
+    }
+    if (typeof noteCodexManagedSessionStart === "function") {
+      noteCodexManagedSessionStart("thread/start", record.params, started, "local");
+    }
+  }
+
   function codexPlusRpcPlanStartConversation(frame, hostId) {
     const expr = frame[1];
     const args = expr[3];
     const refreshContext = hostId === "local" && codexPlusRpcContextEnabled();
+    const startNotes = codexPlusRpcWantsStartNotes(hostId);
     if (!codexPlusRpcIsPlainObject(args[0]) || !Array.isArray(args[0].input)
-        || (!codexPlusRpcWantsTurnHooks() && !refreshContext)) return null;
+        || (!codexPlusRpcWantsTurnHooks() && !refreshContext && !startNotes)) return null;
     const plan = async (signal) => {
       let params = codexPlusRpcDecode(args[0]);
       const outcome = await codexPlusRpcProcessTurn({
@@ -41609,12 +42339,19 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       }
       return ["push", [...expr.slice(0, 3), [codexPlusRpcEncode(params), ...args.slice(1)], ...expr.slice(4)], ...frame.slice(2)];
     };
-    if (refreshContext) {
+    if (refreshContext || startNotes) {
       plan.context = async (nextFrame) => {
         if (nextFrame[1][2][0] !== "startConversation") return nextFrame;
         const nextExpr = nextFrame[1];
         const nextArgs = nextExpr[3];
-        const params = await prepareCodexThreadContextStart("thread/start", codexPlusRpcDecode(nextArgs[0]), hostId);
+        let params = codexPlusRpcDecode(nextArgs[0]);
+        if (startNotes) params = await codexPlusRpcPrepareConversationStart(params, hostId);
+        if (refreshContext) params = await prepareCodexThreadContextStart("thread/start", params, hostId);
+        if (startNotes) {
+          const generation = typeof prepareCodexGatewayReconnect === "function"
+            ? await prepareCodexGatewayReconnect("thread/start", params, hostId) : undefined;
+          codexPlusRpcStartRecords.set(frame, { params, generation });
+        }
         return ["push", [...nextExpr.slice(0, 3), [codexPlusRpcEncode(params), ...nextArgs.slice(1)],
           ...nextExpr.slice(4)], ...nextFrame.slice(2)];
       };
@@ -44248,13 +44985,19 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     codexPlusDictation.nativeApiPromise = loadOptionalCodexAppModule("app-initial-").then((module) => {
       // 构建间压缩导出名会变化，只按能力识别函数；从不写 ESM namespace。
       const functions = Object.values(module || {}).filter((value) => typeof value === "function");
+      // 有的导出是代理，Function.prototype.toString 会抛错，按空源码处理。
+      const sourceOf = (fn) => {
+        try { return Function.prototype.toString.call(fn); } catch { return ""; }
+      };
       const append = functions.find((fn) => {
-        const source = String(fn);
-        return source.length < 3000 && source.includes(".composerId===") && source.includes(".appendPromptText")
+        const source = sourceOf(fn);
+        // 26.1201（rspack）把判断写成 composerId!==，两种都认。
+        return source.length < 3000 && (source.includes(".composerId===") || source.includes(".composerId!=="))
+          && source.includes(".appendPromptText")
           && source.includes(".isDictationInProgress") && source.includes("[readonly]") && source.includes(".focus()");
       });
       const context = functions.find((fn) => {
-        const source = String(fn);
+        const source = sourceOf(fn);
         return source.length < 3000 && source.includes("document.activeElement?.closest")
           && source.includes("[data-codex-composer-root]") && source.includes("composerId:") && source.includes("root:");
       });
@@ -51285,6 +52028,21 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
     ctx.onScan(() => scheduleThreadScrollSync());
     let enabled = threadScrollRestoreEnabled();
     let disabled = codexPlusBackendSettingsLoaded && codexPlusBackendSettings.codexAppThreadScrollRestore === false;
+    // 按会话（threadId/conversationId）记录流式输出窗口，避免多对话串台：
+    // turn/started 与每个增量/条目事件刷新宽限期，item/started、item/completed、error
+    // 覆盖推理与工具调用阶段（可能远超 12 秒无 agentMessage/delta），turn/completed 立即结束。
+    // 新 turn 开始时清除该会话残留的恢复定时器与恢复锁，防止短回合后残留定时器拽回旧位置。
+    const markTurnActive = (params) => markThreadScrollTurnActive(codexEventThreadKey(params));
+    ctx.on("codex/turn/started", (params) => {
+      const key = codexEventThreadKey(params);
+      clearThreadScrollRestoreForTurnStart(key);
+      markThreadScrollTurnActive(key);
+    });
+    ctx.on("codex/item/started", markTurnActive);
+    ctx.on("codex/item/agentMessage/delta", markTurnActive);
+    ctx.on("codex/item/completed", markTurnActive);
+    ctx.on("codex/error", markTurnActive);
+    ctx.on("codex/turn/completed", (params) => clearThreadScrollTurnActive(codexEventThreadKey(params)));
     const onSettings = () => {
       const nextEnabled = threadScrollRestoreEnabled();
       if (enabled && !nextEnabled) {
@@ -51963,6 +52721,21 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
       const urls = codexAppAssetCandidateUrls().filter((url) => /\.js(\?|$)/.test(url));
       urls.sort((left, right) => Number(right.includes("app-shared")) - Number(left.includes("app-shared")));
       const found = {};
+      const classify = (exports) => {
+        if (!exports || (typeof exports !== "object" && typeof exports !== "function")) return;
+        try {
+          if (!found.react && typeof exports.createElement === "function" && typeof exports.useState === "function") found.react = exports;
+          else if (!found.reactDomClient && typeof exports.createRoot === "function") found.reactDomClient = exports;
+          else if (!found.reactDom && typeof exports.createPortal === "function" && typeof exports.flushSync === "function") found.reactDom = exports;
+          else if (!found.jsxRuntime && typeof exports.jsx === "function" && typeof exports.jsxs === "function") found.jsxRuntime = exports;
+        } catch {}
+      };
+      // rspack 版（26.1201+）：React 这些 CJS 依赖就在已初始化模块缓存里，exports 即模块本身。
+      const runtime = await codexRspackRuntime();
+      if (runtime) {
+        for (const exports of codexRspackModuleExports(runtime)) classify(exports);
+        if (found.react && found.reactDomClient && found.reactDom && found.jsxRuntime) return found;
+      }
       for (const url of urls) {
         let module;
         try {
@@ -51983,11 +52756,7 @@ ${entry.proxy ?? ""}${access}${active}`)}`;
           } catch {
             continue;
           }
-          if (!exports || (typeof exports !== "object" && typeof exports !== "function")) continue;
-          if (!found.react && typeof exports.createElement === "function" && typeof exports.useState === "function") found.react = exports;
-          else if (!found.reactDomClient && typeof exports.createRoot === "function") found.reactDomClient = exports;
-          else if (!found.reactDom && typeof exports.createPortal === "function" && typeof exports.flushSync === "function") found.reactDom = exports;
-          else if (!found.jsxRuntime && typeof exports.jsx === "function" && typeof exports.jsxs === "function") found.jsxRuntime = exports;
+          classify(exports);
         }
         if (found.react && found.reactDomClient && found.reactDom && found.jsxRuntime) return found;
       }

@@ -1,4 +1,4 @@
-/** 赞助商预设的来源：App 拉到的推荐清单写进来，两个「添加供应商」目录从这里读。规则在 presets.ts 的 sponsorPresets。 */
+/** 自用版不读取广告缓存，旧版缓存也不能重新带入赞助商预设。保留接口兼容供应商目录。 */
 import { useMemo, useSyncExternalStore } from "react";
 import { sponsorPresets, type ProviderPreset, type SponsorAdsPayload } from "./presets";
 

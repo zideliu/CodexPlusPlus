@@ -68,6 +68,7 @@ import {
   type SubscriptionLoginMethod,
   type SubscriptionLoginStart,
   type SubscriptionView,
+  allGroups,
 } from "./gateway-model";
 import { AgentIcon, Avatar, KeyCount, MemberStatusLabel, QuotaWindows, Switch, type Notify, type Run } from "./gateway-ui";
 import { AccountQuotaDetails } from "./ProviderQuotaPanel";
@@ -122,7 +123,8 @@ export function poolProviderDeleteImpact(payload: GatewayPayload | null | undefi
     if (directHit || bindingHit || imageHit) affectedAgents.push(agent.name);
   }
   const affectedGroups: string[] = [];
-  for (const group of payload.groups ?? []) {
+  // 删供应商会从所有 Agent 的路由组里移除它的成员（#2972）。
+  for (const group of allGroups(payload)) {
     const memberHit = group.members.some((member) => {
       const text = member.model.trim();
       if (!text) return false;
@@ -200,7 +202,7 @@ function creditTime(value: number | null | undefined, missing: string): string {
  *
  * 未确认的标识由页面存储及后端账号记录共同保留，切页或重启后仍复用同一次操作。
  */
-function ResetCreditsRow({ entry, busy, run }: { entry: GatewayPoolEntry; busy: string | null; run: Run }) {
+export function ResetCreditsRow({ entry, busy, run }: { entry: GatewayPoolEntry; busy: string | null; run: Run }) {
   const cards = entry.resetCredits ?? null;
   const usable = usableResetCardCount(entry);
   const soonest = soonestResetCardExpiry(entry);

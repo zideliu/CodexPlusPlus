@@ -225,8 +225,7 @@ jobs:
           cargo test --locked -p codex-plus-core --lib protocol_proxy::
           cargo test --locked -p codex-plus-core --test all updater::
           cargo test --locked -p codex-plus-core --lib version::tests::
-          cargo test --locked -p codex-plus-core --lib update::tests::
-          cargo test --locked -p codex-plus-core --lib personal_build
+          cargo test --locked -p codex-plus-core --lib update::
           git diff --exit-code HEAD
 
   package:

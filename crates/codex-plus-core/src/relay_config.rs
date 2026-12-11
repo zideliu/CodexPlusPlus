@@ -2097,6 +2097,7 @@ fn recognized_managed_proxy_endpoint(profile: &RelayProfile, config: &str) -> bo
         || profile.strips_responses_image_detail()
         || profile.strips_responses_output_encrypted_content()
         || profile.compresses_large_images()
+        || profile.compresses_zstd_request_body()
         || profile.relay_mode == RelayMode::Aggregate;
     let saved_endpoint_matches = provider_string_from_config(&profile.config_contents, "base_url")
         .is_some_and(|saved| {
@@ -2952,7 +2953,13 @@ fn write_codex_live_atomic(
     config_text: Option<&str>,
     auth_bytes: Option<&[u8]>,
 ) -> anyhow::Result<Option<String>> {
-    write_codex_live_atomic_with(home, config_text, auth_bytes, crate::settings::atomic_write)
+    let result =
+        write_codex_live_atomic_with(home, config_text, auth_bytes, crate::settings::atomic_write)?;
+    if config_text.is_some() {
+        // 「工作位置：WSL」同步开着时把新配置带到 WSL 侧（#3235）；后台线程做，非 Windows 不动。
+        crate::wsl_sync::sync_after_codex_write(home);
+    }
+    Ok(result)
 }
 
 fn write_codex_live_atomic_with(
@@ -6797,6 +6804,7 @@ pub fn relay_profile_base_url(profile: &RelayProfile) -> String {
         || profile.strips_responses_image_detail()
         || profile.strips_responses_output_encrypted_content()
         || profile.compresses_large_images()
+        || profile.compresses_zstd_request_body()
         || has_managed_proxy_config
     {
         if !profile.upstream_base_url.trim().is_empty() {
@@ -7182,6 +7190,7 @@ fn complete_relay_profile_config_with_proxy_port(
         || profile.strips_responses_image_detail()
         || profile.strips_responses_output_encrypted_content()
         || profile.compresses_large_images()
+        || profile.compresses_zstd_request_body()
     {
         crate::protocol_proxy::local_responses_proxy_base_url(proxy_port)
     } else {

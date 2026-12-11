@@ -1220,6 +1220,11 @@ where
     }
 }
 
+/// 供 launcher 激活已有实例等路径复用：按设置对齐 `~/.codex` 并确保兼容服务在线（#3618）。
+pub async fn ensure_chatgpt_compat_reconciled(home: &Path, settings: &BackendSettings) {
+    reconcile_chatgpt_compat(home, settings).await;
+}
+
 /// 按开关对齐兼容服务：写入 / 还原 `~/.codex`，起 / 停本地服务。只记日志，不返回错误。
 async fn reconcile_chatgpt_compat(home: &Path, settings: &BackendSettings) {
     // 当前供应商用不了本地账号：设置也退回「不登录」，不再每次启动都试着写、再被拒。
@@ -1851,12 +1856,11 @@ impl LaunchHooks for DefaultLaunchHooks {
                 }
             };
             let mut command = build_macos_open_command(app_dir, debug_port, &launch_extra_args);
-            // 兼容服务的后端地址和证书用 `open --env` 传给 Codex；必须放在 `--args` 之前，
-            // 之后的内容会原样变成 Codex 的命令行参数。
-            let env_args: Vec<String> = launch_extra_env
-                .iter()
-                .flat_map(|(key, value)| ["--env".to_string(), format!("{key}={value}")])
-                .collect();
+            let no_proxy_env = crate::proxy::codex_launch_no_proxy_env();
+            // 兼容服务的后端地址/证书与回环直连 NO_PROXY 都必须用 `open --env` 传给目标 `.app`
+            // （macOS LaunchServices 不会把 `open` 进程自身环境透传给拉起的应用，#3618）；
+            // `--env` 必须放在 `--args` 之前，之后的内容会原样变成 Codex 的命令行参数。
+            let env_args = macos_open_env_args(&launch_extra_env, &no_proxy_env);
             if let Some(index) = command.iter().position(|part| part == "--args") {
                 command.splice(index..index, env_args);
             }
@@ -1865,8 +1869,8 @@ impl LaunchHooks for DefaultLaunchHooks {
                 .ok_or_else(|| anyhow::anyhow!("macOS open command is empty"))?;
             let child = Command::new(executable)
                 .args(&command[1..])
-                // `open` 会把自身环境带给新启动的应用：回环地址不走系统代理（issue #3131）。
-                .envs(crate::proxy::codex_launch_no_proxy_env())
+                .envs(no_proxy_env)
+                .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
@@ -5867,6 +5871,11 @@ where
     next_upstream_chunk_cancellable(chunks, idle, None).await
 }
 
+/// 上游在完成事件前断流时写给客户端的错误文案。带上英文原句：不少客户端按
+/// 「stream ended before …」识别可重试的传输错误（#3563），纯中文会被当成未知错误不重试。
+pub(crate) const STREAM_CUT_MESSAGE: &str =
+    "上游在完成事件前结束了响应流（stream ended before completion event）";
+
 pub(crate) async fn next_upstream_chunk_cancellable<T, S>(
     chunks: &mut S,
     idle: std::time::Duration,
@@ -6073,7 +6082,7 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
         // 已发出的文本和工具增量不能自动重放。
         if !converter.has_terminal_event() {
             let failed = converter.fail(
-                "上游在完成事件前结束了响应流".to_string(),
+                STREAM_CUT_MESSAGE.to_string(),
                 Some("stream_incomplete".to_string()),
             );
             stream.send(&failed).await?;
@@ -6128,7 +6137,7 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
         }
         if !converter.has_terminal_event() {
             let failed = converter.fail(
-                "上游在完成事件前结束了响应流".to_string(),
+                STREAM_CUT_MESSAGE.to_string(),
                 Some("stream_incomplete".to_string()),
             );
             stream.send(&failed).await?;
@@ -6180,7 +6189,7 @@ async fn forward_protocol_proxy_stream_for_client_with_live_request<S: SseSink>(
     // EOF 不是 Chat 协议的完成事件；已发出的文本和工具增量不能自动重放。
     if !converter.has_terminal_event() {
         let failed = converter.fail(
-            "上游在完成事件前结束了响应流".to_string(),
+            STREAM_CUT_MESSAGE.to_string(),
             Some("stream_incomplete".to_string()),
         );
         stream.send(&failed).await?;
@@ -6984,8 +6993,12 @@ async fn launch_packaged_multi_instance(
 }
 
 /// 包上下文兜底启动后等待调试端口就绪的上限。超过即报错，不再进入 90 秒注入预算。
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 const PACKAGED_CONTEXT_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// 宿主已确认 `PORT_READY=1` 时，Electron 渲染主页面冷启动在慢机上可达 35–45 秒（#3559），给 60 秒宽限。
+#[cfg_attr(not(windows), allow(dead_code))]
+const PACKAGED_CONTEXT_READY_PORT_CONFIRMED_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(60);
 
 /// AUMID 激活后的观察：直到调试端口就绪、确认激活进程秒退、或验证窗口耗尽（issue #2700）。
 ///
@@ -7024,7 +7037,7 @@ async fn verify_packaged_activation(
 }
 
 /// 宿主已经等过端口时，`wait_for_instance_ready` 至少再等这么久（判 CDP 页面是否就绪）。
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 const PACKAGED_CONTEXT_READY_MIN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// 与 Codex 主程序同名的进程 PID（仅诊断用：判断 Codex 是「没起来 / 起来又退了」
@@ -7308,6 +7321,75 @@ async fn stop_main_instances_blocking_debug_launch(
     .map_err(|error| anyhow::anyhow!("结束已运行的 Codex 主进程时后台任务失败：{error}"))?
 }
 
+/// 包上下文兜底启动后等待调试端口 CDP 就绪的预算（纯函数，全平台可单测）。
+///
+/// 宿主已确认端口可连接（`PORT_READY=1`）时不能把激活耗时从预算里扣掉：宿主等的
+/// 只是 TCP 可连接，CDP `/json` 返回 Codex 页面目标可能滞后数十秒（Electron 冷启动
+/// 时渲染进程要等 `app://-/` 主页面），两者是不同的就绪判据。此时给满额预算，避免
+/// 宿主等待耗时较长把 CDP 等待窗口压缩，把「已经带端口起来了、只差 CDP 就绪」的实例
+/// 误判成启动失败（issue #3559）。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn packaged_context_ready_timeout(
+    activation_elapsed: std::time::Duration,
+    port_ready_in_host: Option<bool>,
+) -> std::time::Duration {
+    let floor = PACKAGED_CONTEXT_READY_MIN_WAIT.max(std::time::Duration::from_secs(15));
+    if port_ready_in_host == Some(true) {
+        return PACKAGED_CONTEXT_READY_PORT_CONFIRMED_TIMEOUT.max(floor);
+    }
+    PACKAGED_CONTEXT_READY_TIMEOUT
+        .saturating_sub(activation_elapsed)
+        .max(floor)
+}
+
+/// 解析超时后的 `/json` 目标列表：若已存在可注入的 Codex / ChatGPT 主页面且 WebSocket 合法，
+/// 仍认定就绪（避免压线超时或探针差异造成假失败，#3559）；同时生成脱敏诊断摘要。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn packaged_context_cdp_probe_outcome(
+    targets: &[crate::cdp::CdpTarget],
+    debug_port: u16,
+) -> (bool, serde_json::Value) {
+    let recovered = crate::cdp::pick_injectable_codex_page_target(targets)
+        .ok()
+        .and_then(|target| target.web_socket_debugger_url)
+        .is_some_and(|url| crate::cdp::validate_cdp_websocket_url(&url, debug_port).is_ok());
+    let items: Vec<serde_json::Value> = targets
+        .iter()
+        .take(8)
+        .map(|target| {
+            let parsed = reqwest::Url::parse(target.url.trim()).ok();
+            let sanitized_url = parsed
+                .as_ref()
+                .map(|url| format!("{}://{}{}", url.scheme(), url.host_str().unwrap_or(""), url.path()))
+                .unwrap_or_else(|| target.url.split('?').next().unwrap_or("").to_string());
+            let has_query = parsed.as_ref().is_some_and(|url| url.query().is_some());
+            serde_json::json!({
+                "type": target.target_type,
+                "url": sanitized_url,
+                "has_query": has_query,
+                "has_ws": target.web_socket_debugger_url.as_deref().is_some_and(|u| !u.is_empty()),
+            })
+        })
+        .collect();
+    (
+        recovered,
+        serde_json::json!({ "ok": true, "matched": recovered, "targets": items }),
+    )
+}
+
+/// 超时后做一次轻量脱敏 `/json` 探查（只记 target type、是否含 query 与不含 query/fragment 的 URL 前缀），
+/// 若已发现合法可注入页面则直接回收为就绪（issue #3559）。
+#[cfg(windows)]
+async fn packaged_context_timeout_cdp_probe(debug_port: u16) -> (bool, serde_json::Value) {
+    match crate::cdp::list_targets(debug_port).await {
+        Ok(targets) => packaged_context_cdp_probe_outcome(&targets, debug_port),
+        Err(error) => (
+            false,
+            serde_json::json!({ "ok": false, "error": format!("{error:#}") }),
+        ),
+    }
+}
+
 /// 主实例的包上下文兜底启动（issue #2700）：AUMID 激活后进程秒退时，改用
 /// `Invoke-CommandInDesktopPackage` wrapper 带同一份参数拉起 exe，并等待调试端口就绪。
 ///
@@ -7379,16 +7461,24 @@ async fn launch_packaged_main_in_package_context(
             anyhow::bail!("Codex 通过 AUMID 激活后立即退出，改用包上下文启动也失败：{error:#}");
         }
     };
-    // 宿主等完后仍保底至少 15 秒给 Electron 渲染出 app://-/ 主页面目标（#3504），
-    // 避免宿主耗时较长导致剩余 5 秒不足、误判失败而跳过整个注入流程。
-    let ready_timeout = PACKAGED_CONTEXT_READY_TIMEOUT
-        .saturating_sub(std::time::Duration::from_millis(activation.elapsed_ms))
-        .max(PACKAGED_CONTEXT_READY_MIN_WAIT.max(std::time::Duration::from_secs(15)));
-    let ready = tokio::task::spawn_blocking(move || {
+    let ready_timeout = packaged_context_ready_timeout(
+        std::time::Duration::from_millis(activation.elapsed_ms),
+        activation.port_ready_in_host,
+    );
+    let mut ready = tokio::task::spawn_blocking(move || {
         crate::packaged_launch::wait_for_instance_ready(debug_port, ready_timeout)
     })
     .await
     .unwrap_or(false);
+    let cdp_probe_after_timeout = if ready {
+        None
+    } else {
+        let (recovered, summary) = packaged_context_timeout_cdp_probe(debug_port).await;
+        if recovered {
+            ready = true;
+        }
+        Some(summary)
+    };
     let discovered_pid = if ready {
         tokio::task::spawn_blocking(move || {
             crate::windows_integration::loopback_listener_process_ids(debug_port)
@@ -7435,6 +7525,8 @@ async fn launch_packaged_main_in_package_context(
             "codex_pids_seen_in_host": activation.seen_process_ids,
             "codex_pids_new_in_host": codex_pids_new_in_host,
             "wrapper_trace": wrapper_trace,
+            "ready_timeout_secs": ready_timeout.as_secs(),
+            "cdp_probe_after_timeout": cdp_probe_after_timeout,
         }),
     );
     if !ready {
@@ -7446,7 +7538,7 @@ async fn launch_packaged_main_in_package_context(
         anyhow::bail!(
             "{prefix} {} 秒内调试端口 {debug_port} 仍未就绪\
              （宿主内端口{}，{}，当前 Codex 进程 {} 个；详见 codex-plus.log 的 launcher.packaged_context_main_launch）",
-            PACKAGED_CONTEXT_READY_TIMEOUT.as_secs(),
+            ready_timeout.as_secs(),
             match activation.port_ready_in_host {
                 Some(true) => "曾可连接",
                 Some(false) => "始终不可连接",
@@ -7948,7 +8040,10 @@ async fn try_inject(debug_port: u16, helper_port: u16) -> anyhow::Result<()> {
         .web_socket_debugger_url
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("selected CDP target has no websocket URL"))?;
-    let scripts = injection_document_scripts(helper_port);
+    let mut scripts = injection_document_scripts(helper_port);
+    // 与 `apps/codex-plus-launcher` 对齐：core 侧重注入也挂上用户脚本启动器，
+    // 避免页面重注入后缺失 `__codexPlusUserScriptsBootstrap` 导致热重载报错（#3559）。
+    scripts.push(crate::user_scripts::BOOTSTRAP_SCRIPT.to_string());
     let ctx = crate::routes::BridgeContext::core(Arc::new(crate::routes::CoreRuntimeService::new(
         debug_port,
         StatusStore::default(),
@@ -8276,6 +8371,27 @@ pub fn build_macos_open_command(
     ];
     command.extend(build_codex_arguments(debug_port, extra_args));
     command
+}
+
+/// 组装传给 macOS `open --env` 的环境变量参数（#3618）：
+/// 兼容服务与回环直连 `NO_PROXY` / `no_proxy` 都要走 `--env`，避免系统代理拦截 `localhost:8000`。
+pub(crate) fn macos_open_env_args(
+    launch_extra_env: &[(&str, String)],
+    no_proxy_env: &[(&str, String)],
+) -> Vec<String> {
+    let mut args = Vec::with_capacity((launch_extra_env.len() + no_proxy_env.len()) * 2);
+    for (key, value) in launch_extra_env {
+        args.push("--env".to_string());
+        args.push(format!("{key}={value}"));
+    }
+    for (key, value) in no_proxy_env {
+        if launch_extra_env.iter().any(|(existing, _)| existing == key) {
+            continue;
+        }
+        args.push("--env".to_string());
+        args.push(format!("{key}={value}"));
+    }
+    args
 }
 
 pub fn build_macos_cleanup_command(
@@ -9105,6 +9221,48 @@ mod tests {
             !binding.owns(Some("original")),
             "实例替换后不能重新绑定旧 ID"
         );
+    }
+
+    #[test]
+    fn packaged_context_ready_timeout_gives_full_budget_when_host_confirmed_port() {
+        // 宿主确认端口可连接（PORT_READY=1）时不扣激活耗时且给足 60 秒渲染宽限：
+        // CDP 页面就绪与 TCP 可连接是不同判据，慢机冷启动可能超过 30 秒（issue #3559）。
+        let timeout = packaged_context_ready_timeout(
+            PACKAGED_CONTEXT_READY_TIMEOUT - std::time::Duration::from_secs(1),
+            Some(true),
+        );
+        assert_eq!(timeout, PACKAGED_CONTEXT_READY_PORT_CONFIRMED_TIMEOUT);
+
+        let long_host_wait = packaged_context_ready_timeout(
+            PACKAGED_CONTEXT_READY_TIMEOUT + std::time::Duration::from_secs(30),
+            Some(true),
+        );
+        assert_eq!(long_host_wait, PACKAGED_CONTEXT_READY_PORT_CONFIRMED_TIMEOUT);
+    }
+
+    #[test]
+    fn packaged_context_cdp_probe_recovers_when_injectable_target_is_present() {
+        let targets = vec![crate::cdp::CdpTarget {
+            id: "main".to_string(),
+            target_type: "page".to_string(),
+            title: "ChatGPT".to_string(),
+            url: "app://-/index.html?hostId=local".to_string(),
+            web_socket_debugger_url: Some("ws://127.0.0.1:9229/devtools/page/main".to_string()),
+        }];
+        let (recovered, summary) = packaged_context_cdp_probe_outcome(&targets, 9229);
+        assert!(recovered);
+        assert_eq!(summary["matched"], true);
+        assert_eq!(summary["targets"][0]["has_query"], true);
+    }
+
+    #[test]
+    fn packaged_context_ready_timeout_still_subtracts_without_host_confirmation() {
+        let timeout =
+            packaged_context_ready_timeout(std::time::Duration::from_secs(20), Some(false));
+        assert_eq!(timeout, std::time::Duration::from_secs(15));
+
+        let unknown = packaged_context_ready_timeout(std::time::Duration::from_secs(20), None);
+        assert_eq!(unknown, std::time::Duration::from_secs(15));
     }
 
     #[test]
@@ -11323,6 +11481,29 @@ mod injection_budget_tests {
             "{} 次尝试只应记少量日志，实际 {} 条",
             outcome.attempts,
             logged.len()
+        );
+    }
+
+    #[test]
+    fn macos_open_env_args_passes_no_proxy_and_compat_env_before_args() {
+        let extra = vec![
+            ("CODEX_API_BASE_URL", "https://localhost:8000/backend-api".to_string()),
+        ];
+        let no_proxy = vec![
+            ("NO_PROXY", "localhost,127.0.0.1,::1".to_string()),
+            ("no_proxy", "localhost,127.0.0.1,::1".to_string()),
+        ];
+        let env_args = super::macos_open_env_args(&extra, &no_proxy);
+        assert_eq!(
+            env_args,
+            vec![
+                "--env",
+                "CODEX_API_BASE_URL=https://localhost:8000/backend-api",
+                "--env",
+                "NO_PROXY=localhost,127.0.0.1,::1",
+                "--env",
+                "no_proxy=localhost,127.0.0.1,::1",
+            ]
         );
     }
 }

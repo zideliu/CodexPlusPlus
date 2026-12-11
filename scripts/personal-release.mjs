@@ -35,6 +35,7 @@ export function latestManifest(version, runNumber, sha, directory, body = "") {
   return {
     version: buildVersion,
     tag_name: tag,
+    prerelease: version.includes("-"),
     url: `https://github.com/${repo}/releases/tag/${tag}`,
     body,
     source_commit: sha,
@@ -96,16 +97,18 @@ export function personalReleaseNotes({ version, runNumber, sha, upstream, runId 
     `- [GitHub Actions 构建记录](https://github.com/${personalRepository}/actions/runs/${runId})\n`;
 }
 
-export function publishPersonal(root, artifactDir, bundle, env = process.env) {
+export function publishPersonal(root, artifactDir, bundle, env = process.env, {
+  run = (cmd, args) => execFileSync(cmd, args, { cwd: root, env, encoding: "utf8" }).trim(),
+} = {}) {
   const { GITHUB_REPOSITORY: repo, CANDIDATE_SHA: sha, BASE_SHA: base, UPSTREAM_SHA: upstream,
     BUILD_VERSION: version, GITHUB_RUN_NUMBER: runNumber, GITHUB_RUN_ID: runId } = env;
   if (repo !== "zideliu/CodexPlusPlus") throw new Error("Unexpected publication repository");
   if (![base, upstream].every(s => /^[a-f0-9]{40}$/.test(s || ""))) throw new Error("Invalid source commits");
   const { tag, filename } = releaseIdentity(version, runNumber, sha);
+  const prerelease = version.includes("-");
   const assets = verifyAssets(artifactDir, filename);
   const metadata = path.join(env.RUNNER_TEMP || root, "latest.json");
   assets.push(metadata);
-  const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, env, encoding: "utf8" }).trim();
   const git = (...args) => run("git", args);
   const gh = (...args) => run("gh", args);
   git("fetch", bundle, "HEAD");
@@ -133,11 +136,12 @@ export function publishPersonal(root, artifactDir, bundle, env = process.env) {
   git("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "push", "--atomic",
     `https://github.com/${repo}.git`, `${sha}:refs/heads/personal-macos`, `${sha}:refs/tags/${tag}`);
   if (!existing) gh("release", "create", tag, "--repo", repo, "--verify-tag", "--target", sha,
-    "--draft", "--title", `Codex++ ${version} No Ads (macOS) - build ${runNumber}`, "--notes-file", notes);
+    "--draft", `--prerelease=${prerelease}`, "--title", `Codex++ ${version} No Ads (macOS) - build ${runNumber}`, "--notes-file", notes);
   gh("release", "upload", tag, ...assets, "--repo", repo, "--clobber");
   const uploaded = JSON.parse(gh("release", "view", tag, "--repo", repo, "--json", "assets"));
   if (!assets.every(file => uploaded.assets.some(asset => asset.name === path.basename(file) && asset.size === readFileSync(file).length))) throw new Error("Release asset upload verification failed");
-  gh("release", "edit", tag, "--repo", repo, "--draft=false", "--latest", "--notes-file", notes);
+  gh("release", "edit", tag, "--repo", repo, "--draft=false",
+    `--prerelease=${prerelease}`, `--latest=${!prerelease}`, "--notes-file", notes);
   const url = gh("release", "view", tag, "--repo", repo, "--json", "url", "--jq", ".url");
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `## Release published\n\n[Download DMG and checksums](${url})\n\nSource: ${sha}\n`);
   return url;

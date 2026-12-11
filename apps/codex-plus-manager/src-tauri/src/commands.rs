@@ -1812,7 +1812,22 @@ fn launch_codex_multi_instance_blocking(request: CodexMultiLaunchRequest) -> Com
     let shared_config_home = codex_plus_core::user_dirs::BaseDirs::new()
         .map(|dirs| dirs.home_dir().join(".config"))
         .unwrap_or_else(|| PathBuf::from(".config"));
+    let ((requests, worker_output), (worker_input, replies)) =
+        match std::io::pipe().and_then(|requests| Ok((requests, std::io::pipe()?))) {
+            Ok(pipes) => pipes,
+            Err(error) => {
+                return failed(
+                    &format!("创建多开 worker 管道失败：{error}"),
+                    json!({ "instanceId": instance_id }),
+                );
+            }
+        };
     let mut command = std::process::Command::new(manager_executable);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(codex_plus_core::windows_create_no_window());
+    }
     command
         .arg("--codex-plus-multi-worker")
         .arg(&worker_options_path)
@@ -1833,14 +1848,9 @@ fn launch_codex_multi_instance_blocking(request: CodexMultiLaunchRequest) -> Com
             codex_plus_core::paths::STATE_DIR_ENV,
             worker_state_dir.as_os_str(),
         )
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        .stdin(worker_input)
+        .stdout(worker_output)
         .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(codex_plus_core::windows_create_no_window());
-    }
     // 回执按 generation 过滤，保留旧结果也不会混淆新启动。
     let child = match command.spawn() {
         Ok(child) => child,
@@ -1851,8 +1861,10 @@ fn launch_codex_multi_instance_blocking(request: CodexMultiLaunchRequest) -> Com
             );
         }
     };
+    drop(command);
     let pid = child.id();
     let worker_birth_id = codex_plus_core::multi_worker::worker_birth_id(&child);
+    crate::remote_control_worker::serve(requests, replies);
     // 后台回收直接子进程，自然退出和崩溃都不会留下僵尸；不阻塞启动或停止 worker。
     let _ = reap_multi_worker(child);
     let instance = CodexMultiInstance {
@@ -2826,7 +2838,9 @@ pub fn run_codex_multi_worker(options_path: &Path) -> anyhow::Result<()> {
         // 多开实例自带 --user-data-dir，与主实例的单实例锁无关，绝不结束主 Codex。
         replace_blocking_main_instance: false,
     };
-    let receipt = match codex_plus_launcher::start_with_receipt(launch_options) {
+    let receipt = match crate::remote_control_worker::register_routes()
+        .and_then(|()| codex_plus_launcher::start_with_receipt(launch_options))
+    {
         Ok(receipt) => receipt,
         Err(error) => {
             let written = write_multi_instance_result(
@@ -9502,9 +9516,31 @@ pub fn skip_update_version(version: String) -> CommandResult<SettingsPayload> {
     }
 }
 
+fn configured_update_channel() -> codex_plus_core::update::UpdateChannel {
+    SettingsStore::default()
+        .load()
+        .map(|settings| codex_plus_core::update::UpdateChannel::parse(&settings.update_channel))
+        .unwrap_or_default()
+}
+
+fn configured_update_download_options() -> codex_plus_core::update::UpdateDownloadOptions {
+    let download_mirror = SettingsStore::default()
+        .load()
+        .ok()
+        .map(|settings| settings.update_download_mirror.trim().to_string())
+        .filter(|value| !value.is_empty());
+    codex_plus_core::update::UpdateDownloadOptions { download_mirror }
+}
+
 #[tauri::command]
 pub async fn check_update() -> CommandResult<Value> {
-    match codex_plus_core::update::check_for_update(codex_plus_core::version::VERSION).await {
+    let channel = configured_update_channel();
+    match codex_plus_core::update::check_for_update_with_channel(
+        codex_plus_core::version::VERSION,
+        channel,
+    )
+    .await
+    {
         Ok(update) => {
             let status = if update.update_available {
                 "ok"
@@ -9514,7 +9550,11 @@ pub async fn check_update() -> CommandResult<Value> {
             CommandResult {
                 status: status.to_string(),
                 message: if update.update_available {
-                    "发现可用更新。".to_string()
+                    if update.prerelease {
+                        "发现可用预发布更新（Beta）。".to_string()
+                    } else {
+                        "发现可用更新。".to_string()
+                    }
                 } else {
                     "当前已是最新版本。".to_string()
                 },
@@ -9525,6 +9565,10 @@ pub async fn check_update() -> CommandResult<Value> {
                     "assetName": update.asset_name,
                     "assetUrl": update.asset_url,
                     "sha256": update.sha256,
+                    "assetSha256": update.asset_sha256,
+                    "checksumsUrl": update.checksums_url,
+                    "prerelease": update.prerelease,
+                    "channel": update.channel,
                     "updateAvailable": update.update_available,
                     // 安装包是否已经在后台下好：界面据此显示「安装」而不是「下载并安装」。
                     "downloaded": update.update_available && update_already_downloaded(&update),
@@ -9540,6 +9584,10 @@ pub async fn check_update() -> CommandResult<Value> {
                 "releaseSummary": "",
                 "assetName": Value::Null,
                 "assetUrl": Value::Null,
+                "assetSha256": Value::Null,
+                "checksumsUrl": Value::Null,
+                "prerelease": false,
+                "channel": channel.as_str(),
                 "updateAvailable": false,
                 "progress": 0
             }),
@@ -9559,6 +9607,9 @@ fn update_already_downloaded(update: &codex_plus_core::update::UpdateCheck) -> b
         asset_name: update.asset_name.clone(),
         asset_url: update.asset_url.clone(),
         sha256: update.sha256.clone(),
+        asset_sha256: update.asset_sha256.clone(),
+        checksums_url: update.checksums_url.clone(),
+        prerelease: update.prerelease,
     };
     codex_plus_core::update::downloaded_installer(&release, &update_download_dir()).is_some()
 }
@@ -9577,13 +9628,19 @@ pub async fn download_update(
         );
     };
     let emitter = app.clone();
-    match codex_plus_core::update::download_update_with_progress(&release, &update_download_dir(), move |progress| {
-        let _ = emitter.emit("update-download-progress", progress);
-    })
+    let options = configured_update_download_options();
+    match codex_plus_core::update::download_update_with_options(
+        &release,
+        &update_download_dir(),
+        &options,
+        move |progress| {
+            let _ = emitter.emit("update-download-progress", progress);
+        },
+    )
     .await
     {
         Ok(path) => ok(
-            &format!("新版本 {} 已下载，点「安装」即可更新。", release.version),
+            &format!("新版本 {} 已下载并完成校验，点「安装」即可更新。", release.version),
             json!({
                 "downloaded": true,
                 "latestVersion": release.version,
@@ -9660,9 +9717,11 @@ where
         );
     };
     let download_dir = update_download_dir();
-    match codex_plus_core::update::perform_update_with_progress(
+    let options = configured_update_download_options();
+    match codex_plus_core::update::perform_update_with_options(
         &release,
         &download_dir,
+        &options,
         &mut on_progress,
     )
     .await
@@ -9941,6 +10000,58 @@ pub fn clear_request_logs() -> CommandResult<Value> {
     match codex_plus_core::request_log::clear_request_logs() {
         Ok(()) => ok("请求日志已清空。", json!({})),
         Err(error) => failed(&format!("清空请求日志失败：{error}"), json!({})),
+    }
+}
+
+/// 在文件管理器里显示日志文件（#3567）：`request` 是请求日志，`diagnostic` 是诊断日志（codex-plus.log）。
+/// 报问题时要附日志片段，用户常常不知道文件在哪。
+#[tauri::command]
+pub fn reveal_log_file(kind: String) -> CommandResult<Value> {
+    let path = match kind.as_str() {
+        "request" => codex_plus_core::request_log::request_log_path(),
+        "diagnostic" => codex_plus_core::diagnostic_log::diagnostic_log_path(),
+        _ => return failed("未知的日志类型。", json!({ "kind": kind })),
+    };
+    let result = (|| -> anyhow::Result<()> {
+        // 文件还没写过时打开所在目录。
+        let target = if path.exists() {
+            path.clone()
+        } else {
+            path.parent()
+                .filter(|dir| dir.exists())
+                .map(std::path::Path::to_path_buf)
+                .ok_or_else(|| anyhow::anyhow!("{} 还不存在", path.display()))?
+        };
+        #[cfg(target_os = "macos")]
+        {
+            let mut command = std::process::Command::new("open");
+            if target.is_file() {
+                command.arg("-R");
+            }
+            command.arg(&target).status()?;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let native: std::path::PathBuf = target.components().collect();
+            use std::os::windows::process::CommandExt;
+            let mut command = std::process::Command::new("explorer");
+            command.creation_flags(codex_plus_core::windows_create_no_window());
+            if native.is_file() {
+                command.arg("/select,");
+            }
+            command.arg(native).status()?;
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let dir = if target.is_file() { target.parent().unwrap_or(&target) } else { &target };
+            std::process::Command::new("xdg-open").arg(dir).status()?;
+        }
+        Ok(())
+    })();
+    let payload = json!({ "kind": kind, "path": path.display().to_string() });
+    match result {
+        Ok(()) => ok("已在文件管理器中显示。", payload),
+        Err(error) => failed(&format!("打开日志位置失败：{error}"), payload),
     }
 }
 
@@ -14220,6 +14331,8 @@ base_url = "https://example.invalid/v1"
                 memory_relay_id: String::new(),
                 memory_extract_model: String::new(),
                 memory_consolidation_model: String::new(),
+                title_relay_id: String::new(),
+                title_model: String::new(),
             }],
             ..BackendSettings::default()
         };
@@ -14259,6 +14372,8 @@ base_url = "https://example.invalid/v1"
                 memory_relay_id: String::new(),
                 memory_extract_model: String::new(),
                 memory_consolidation_model: String::new(),
+                title_relay_id: String::new(),
+                title_model: String::new(),
             }],
             ..BackendSettings::default()
         };
@@ -14320,6 +14435,8 @@ base_url = "https://example.invalid/v1"
                 memory_relay_id: String::new(),
                 memory_extract_model: String::new(),
                 memory_consolidation_model: String::new(),
+                title_relay_id: String::new(),
+                title_model: String::new(),
             }],
             ..BackendSettings::default()
         };

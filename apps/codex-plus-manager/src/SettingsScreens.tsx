@@ -4,6 +4,7 @@ import { Copy, Download, Github, ExternalLink, Play, MessageCircle, RefreshCw, S
 import { useEffect, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { CodexWslSyncSection } from "./CodexWslSyncSection";
 import { ConfigDoctorPanel } from "./ConfigDoctorPanel";
 import { Switch } from "./gateway-ui";
 import { AppSelect, type AppSelectOption } from "./AppSelect";
@@ -368,7 +369,13 @@ export function MaintenanceScreen({
             <StatusBadge status={overview?.codex_app.status} />
             <Menu>
               <MenuItem onClick={() => void actions.chooseCodexAppPath("folder")}>{t("选择应用目录")}</MenuItem>
-              <MenuItem onClick={() => void actions.chooseCodexAppPath("file")}>{enhancementPlatform === "windows" ? t("选择 Codex.exe") : t("选择 Codex.app")}</MenuItem>
+              <MenuItem onClick={() => void actions.chooseCodexAppPath("file")}>
+                {enhancementPlatform === "windows"
+                  ? t("选择 Codex.exe")
+                  : enhancementPlatform === "macos"
+                    ? t("选择 Codex.app")
+                    : t("选择可执行文件")}
+              </MenuItem>
               <MenuItem danger disabled={!savedCodexAppPath} onClick={() => void actions.clearCodexAppPath()}>{t("清除保存路径")}</MenuItem>
             </Menu>
           </CxRow>
@@ -468,6 +475,8 @@ export function MaintenanceScreen({
           ) : null}
         </CxCard>
       </CxSection>
+      {/* WSL 只在 Windows 上有：工作位置选 WSL 时 WSL 侧是另一份 CODEX_HOME（#3235）。 */}
+      {enhancementPlatform === "windows" ? <CodexWslSyncSection /> : null}
       <CxSection id="codex-settings-manual-launch" title={t("高级")}>
         <CxCard>
           {advanced}
@@ -482,7 +491,9 @@ export function MaintenanceScreen({
                 onChange={(event) => onLaunchFormChange({ ...launchForm, appPath: event.currentTarget.value })}
                 placeholder={savedCodexAppPath || (enhancementPlatform === "windows"
                   ? t("例如 C:\\Program Files\\WindowsApps\\OpenAI.Codex...\\app")
-                  : t("例如 /Applications/Codex.app"))}
+                  : enhancementPlatform === "macos"
+                    ? t("例如 /Applications/Codex.app")
+                    : t("例如 /usr/lib/chatgpt 或 ~/.nix-profile/bin/chatgpt"))}
               />
             </CxRow>
             <CxRow title={t("Debug 端口")}>
@@ -566,7 +577,7 @@ export function AboutScreen({
                   : t("尚未检查更新");
               return (
                 <CxRow
-                  badges={latest ? <CxBadge tone="ok">{ready ? tf("{0} 已下载", [latest]) : tf("有新版本 {0}", [latest])}</CxBadge> : null}
+                  badges={latest ? <><CxBadge tone="ok">{ready ? tf("{0} 已下载", [latest]) : tf("有新版本 {0}", [latest])}</CxBadge>{update?.prerelease ? <CxBadge tone="warn">Beta</CxBadge> : null}</> : null}
                   detail={<>{detail}{latest && update?.assetName ? ` · ${update.assetName}` : ""}</>}
                   icon={<img alt="" src={APP_LOGO_URL} />}
                   title={`Codex++ ${version}`}
@@ -599,6 +610,34 @@ export function AboutScreen({
               tooltip={t("检查到新版本后，在后台下载安装包并校验，下好后这里和侧栏会提示「安装」。不会自动安装，也不会重启 Codex++。")}
             >
               <Switch label={t("有可用更新时自动下载")} on={form.updateAutoDownload !== false} onToggle={() => onFormChange({ ...form, updateAutoDownload: form.updateAutoDownload === false })} />
+            </CxRow>
+            <CxRow
+              detail={t("稳定通道仅推送正式版本；预发布通道可提前体验 Beta / RC 测试版")}
+              title={t("更新通道")}
+            >
+              <AppSelect
+                ariaLabel={t("更新通道")}
+                onChange={(value) => onFormChange({ ...form, updateChannel: value === "beta" ? "beta" : "" })}
+                options={[
+                  { value: "stable", label: t("稳定通道（推荐）") },
+                  { value: "beta", label: t("预发布通道（Beta）") },
+                ]}
+                size="sm"
+                value={form.updateChannel === "beta" ? "beta" : "stable"}
+              />
+            </CxRow>
+            <CxRow
+              detail={t("留空使用 GitHub 官方直连；填 https:// 镜像前缀或含 {url} 模板可加速下载。安装包始终对照官方 SHA256SUMS.txt 校验，不通过将拒绝安装")}
+              title={t("安装包下载源（可选）")}
+            >
+              <Input
+                aria-label={t("安装包下载源（可选）")}
+                className="cx-set-input"
+                onChange={(event) => onFormChange({ ...form, updateDownloadMirror: event.currentTarget.value })}
+                placeholder="https://gh-proxy.com/"
+                spellCheck={false}
+                value={form.updateDownloadMirror ?? ""}
+              />
             </CxRow>
             {update?.updateAvailable && update.releaseSummary ? (
               <details className="app-update-notes cx-set-disclosure">

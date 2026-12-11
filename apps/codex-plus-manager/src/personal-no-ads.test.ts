@@ -43,7 +43,7 @@ test("manager and backend keep the personal no-ads boundary after upstream merge
   const home = appDeclarationSource("HomeScreen");
   assert.ok(home, "HomeScreen must remain inspectable");
   assert.doesNotMatch(home, /home-hero|home-sponsor|featuredAds|刷新推荐/);
-  assert.doesNotMatch(manager, /call<AdsResult>\("load_ads"\)|cx-float-hint-main/);
+  assert.doesNotMatch(manager, /call<AdsResult>\("load_ads"\)|cx-float-hint-main|loadCachedAds|saveCachedAds|setSponsorAds/);
   const catalog = readFileSync(new URL("./GatewayProviders.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(catalog, /key: "sponsor"/);
   const backend = readFileSync(new URL("../../../crates/codex-plus-core/src/ads.rs", import.meta.url), "utf8");
@@ -57,10 +57,15 @@ test("in-app updates stay on the personal channel and carry the checksum to inst
   const manager = readAppSource();
   const commands = readFileSync(new URL("../src-tauri/src/commands.rs", import.meta.url), "utf8");
   const updater = readFileSync(new URL("../../../crates/codex-plus-core/src/update.rs", import.meta.url), "utf8");
+  const updaterProduction = updater.split(/\n#\[cfg\(test\)\]\s*\nmod tests\s*\{/)[0];
   const version = readFileSync(new URL("../../../crates/codex-plus-core/src/version.rs", import.meta.url), "utf8");
-  assert.match(updater, /https:\/\/github.com\/zideliu\/CodexPlusPlus\/releases\/latest\/download\/latest.json/);
-  assert.doesNotMatch(updater, /BigPizzaV3/);
+  assert.match(updaterProduction, /DEFAULT_REPOSITORY: &str = "zideliu\/CodexPlusPlus"/);
+  assert.match(updaterProduction, /https:\/\/github.com\/zideliu\/CodexPlusPlus\/releases\/latest\/download\/latest.json/);
+  assert.doesNotMatch(updaterProduction, /BigPizzaV3/);
   assert.match(manager, /sha256: selected.sha256/);
+  assert.match(manager, /asset_sha256: selected.assetSha256 \?\? null/);
+  assert.match(manager, /checksums_url: selected.checksumsUrl \?\? null/);
+  assert.match(manager, /prerelease: selected.prerelease === true/);
   assert.match(appDeclarationSource("UpdateResult"), /sha256\?: string \| null/);
   assert.match(appDeclarationSource("AboutScreen"), /https:\/\/github\.com\/zideliu\/CodexPlusPlus\/releases/);
   assert.match(commands, /"sha256": update.sha256/);

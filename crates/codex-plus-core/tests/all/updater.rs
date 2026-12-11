@@ -15,6 +15,9 @@ fn personal_release(build: u64, bytes: &[u8]) -> Release {
         body: String::new(),
         asset_name: Some(name),
         sha256: Some(format!("{:x}", Sha256::digest(bytes))),
+        asset_sha256: None,
+        checksums_url: None,
+        prerelease: false,
     }
 }
 
@@ -27,6 +30,9 @@ fn personal_build_comparison_is_numeric_and_not_upstream_prerelease_ordering() {
     assert!(!is_newer_version("2.7.1", "2.7.1-noads.1").unwrap());
     assert!(is_newer_version("2.8.0-noads.1", "2.7.1-noads.999").unwrap());
     assert!(!is_newer_version("2.7.1-noads.999", "2.8.0-noads.1").unwrap());
+    assert!(is_newer_version("2.8.0-beta.1-noads.10", "2.8.0-beta.1-noads.9").unwrap());
+    assert!(is_newer_version("2.8.0-noads.1", "2.8.0-rc.1-noads.999").unwrap());
+    assert!(!is_newer_version("2.8.0-beta.1-noads.999", "2.8.0-noads.1").unwrap());
     for invalid in ["2.7.1-noads.0", "2.7.1-noads.x", "2.7.1-noads.1extra", "2.7.1-noads", "2.7.1-noads.18446744073709551616"] {
         assert!(is_newer_version(invalid, "2.7.1").is_err(), "{invalid}");
     }
@@ -34,9 +40,10 @@ fn personal_build_comparison_is_numeric_and_not_upstream_prerelease_ordering() {
 
 #[test]
 fn personal_update_channel_rejects_upstream_or_mismatched_assets() {
-    use codex_plus_core::update::{DEFAULT_LATEST_JSON_URL, DEFAULT_REPOSITORY, validate_personal_release};
+    use codex_plus_core::update::{DEFAULT_LATEST_JSON_URL, DEFAULT_RELEASES_API_URL, DEFAULT_REPOSITORY, validate_personal_release};
     assert_eq!(DEFAULT_REPOSITORY, "zideliu/CodexPlusPlus");
     assert_eq!(DEFAULT_LATEST_JSON_URL, "https://github.com/zideliu/CodexPlusPlus/releases/latest/download/latest.json");
+    assert_eq!(DEFAULT_RELEASES_API_URL, "https://api.github.com/repos/zideliu/CodexPlusPlus/releases?per_page=15");
     let release = personal_release(5, b"test");
     validate_personal_release(&release).unwrap();
     let mut invalid = release.clone();
@@ -54,6 +61,9 @@ fn personal_update_channel_rejects_upstream_or_mismatched_assets() {
     invalid = release.clone();
     invalid.sha256 = None;
     assert!(validate_personal_release(&invalid).is_err());
+    invalid = release.clone();
+    invalid.checksums_url = Some("https://example.test/SHA256SUMS.txt".into());
+    assert!(validate_personal_release(&invalid).is_err());
 }
 
 #[tokio::test]
@@ -64,6 +74,31 @@ async fn personal_update_rejects_invalid_source_before_cache_or_network() {
     release.asset_url = Some("https://github.com/BigPizzaV3/CodexPlusPlus/releases/download/v9/app.dmg".into());
     assert!(codex_plus_core::update::download_update_with_progress(&release, dir.path(), |_| {}).await.is_err());
     assert!(codex_plus_core::update::perform_update_with_progress(&release, dir.path(), |_| {}).await.is_err());
+    let options = codex_plus_core::update::UpdateDownloadOptions {
+        download_mirror: Some("https://mirror.example/".into()),
+    };
+    assert!(codex_plus_core::update::download_update_with_options(&release, dir.path(), &options, |_| {}).await.is_err());
+    assert!(codex_plus_core::update::perform_update_with_options(&release, dir.path(), &options, |_| {}).await.is_err());
+}
+
+#[test]
+fn personal_checksum_aliases_share_validation_and_cache_integrity() {
+    use codex_plus_core::update::{downloaded_installer, validate_personal_release};
+    let dir = tempfile::tempdir().unwrap();
+    let mut release = personal_release(5, b"correct");
+    release.asset_sha256 = release.sha256.take();
+    validate_personal_release(&release).unwrap();
+    assert!(download_asset_to(&release, b"corrupt", dir.path()).is_err());
+    download_asset_to(&release, b"correct", dir.path()).unwrap();
+    assert!(downloaded_installer(&release, dir.path()).is_some());
+
+    release.sha256 = release.asset_sha256.as_ref().map(|hash| hash.to_ascii_uppercase());
+    validate_personal_release(&release).unwrap();
+    assert!(downloaded_installer(&release, dir.path()).is_some());
+    release.sha256 = Some(format!("{:x}", Sha256::digest(b"corrupt")));
+    assert!(validate_personal_release(&release).is_err());
+    assert!(download_asset_to(&release, b"correct", dir.path()).is_err());
+    assert!(downloaded_installer(&release, dir.path()).is_none());
 }
 
 #[test]
@@ -101,8 +136,24 @@ fn personal_manifest_round_trip_preserves_hash_and_build_number() {
     {
         codex_plus_core::update::validate_personal_release(&parsed).unwrap();
         assert_eq!(parsed.sha256, release.sha256);
+        assert_eq!(parsed.asset_sha256, release.sha256);
     }
     assert_eq!(parsed.version, "2.7.1-noads.10");
+    assert!(!parsed.prerelease);
+}
+
+#[test]
+fn personal_manifest_only_treats_upstream_prereleases_as_beta() {
+    for (version, expected) in [
+        ("2.10.0-noads.15", false),
+        ("2.10.1-beta.1-noads.16", true),
+    ] {
+        let parsed = release_from_latest_json_payload(&json!({
+            "version": version,
+            "assets": [],
+        })).unwrap();
+        assert_eq!(parsed.prerelease, expected, "{version}");
+    }
 }
 
 #[test]
@@ -312,6 +363,9 @@ fn download_asset_to_writes_bytes() {
         body: "fixes".to_string(),
         asset_name: Some("pkg.zip".to_string()),
         asset_url: Some("https://example.test/pkg.zip".to_string()),
+        asset_sha256: None,
+        checksums_url: None,
+        prerelease: false,
     };
 
     let path = download_asset_to(&release, b"abcdef", dir.path()).unwrap();
@@ -330,6 +384,9 @@ fn downloaded_installer_requires_complete_marker_with_matching_size() {
         body: "fixes".to_string(),
         asset_name: Some("pkg.dmg".to_string()),
         asset_url: Some("https://example.test/pkg.dmg".to_string()),
+        asset_sha256: None,
+        checksums_url: None,
+        prerelease: false,
     };
     // 还没下：不算下好。
     assert!(codex_plus_core::update::downloaded_installer(&release, dir.path()).is_none());

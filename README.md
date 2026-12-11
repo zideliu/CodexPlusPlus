@@ -82,11 +82,11 @@ Codex++ 是 AI 编程 Agent 的统一管理应用，构建于万物皆拓展的�
   </tr>
   <tr>
     <td align="center">
-      <a href="https://runapi.host/register?aff=AWJq">
+      <a href="https://runapi.site/register?aff=AWJq">
         <img src="docs/images/sponsor-runapi.png" alt="RunAPI" width="150">
       </a>
     </td>
-    <td><a href="https://runapi.host/register?aff=AWJq"><strong>RunAPI</strong></a><br>RunAPI 是高效稳定的 API 聚合平台，一个 API Key 即可访问 OpenAI、Claude、Gemini、DeepSeek、Grok 等 150+ 主流模型，低至 1 折，兼容 Claude Code、OpenClaw 等工具。</td>
+    <td><a href="https://runapi.site/register?aff=AWJq"><strong>RunAPI</strong></a><br>RunAPI 是高效稳定的 API 聚合平台，一个 API Key 即可访问 OpenAI、Claude、Gemini、DeepSeek、Grok 等 150+ 主流模型，低至 1 折，兼容 Claude Code、OpenClaw 等工具。</td>
   </tr>
   <tr>
     <td align="center">
@@ -106,11 +106,11 @@ Codex++ 是 AI 编程 Agent 的统一管理应用，构建于万物皆拓展的�
   </tr>
   <tr>
     <td align="center">
-      <a href="https://apinebula.ai/ref/IiCBg1nu">
+      <a href="https://apinebula.cc/ref/IiCBg1nu">
         <img src="docs/images/sponsor-apinebula.png" alt="APINEBULA" width="96">
       </a>
     </td>
-    <td><a href="https://apinebula.ai/ref/IiCBg1nu"><strong>APINEBULA</strong></a><br>感谢 APINEBULA 赞助本项目！APINEBULA 是银河录像局旗下的企业级 AI 聚合平台，背靠大平台资源，面向开发者、团队与企业用户提供稳定、高性价比的大模型 API 接入服务。平台聚合 Claude、GPT、Gemini 等主流满血模型，一个接口接入全球顶尖 AI 大模型，各大模型价格低至 1 折起，支持企业级高并发、正式合同、对公打款与开票服务，适合 AI 编程、Agent 开发、业务系统集成等多种场景！<a href="https://apinebula.ai/ref/IiCBg1nu">使用此链接注册</a>并在充值时填写「PLUSPLUS」优惠码可享九折优惠！</td>
+    <td><a href="https://apinebula.cc/ref/IiCBg1nu"><strong>APINEBULA</strong></a><br>感谢 APINEBULA 赞助本项目！APINEBULA 是银河录像局旗下的企业级 AI 聚合平台，背靠大平台资源，面向开发者、团队与企业用户提供稳定、高性价比的大模型 API 接入服务。平台聚合 Claude、GPT、Gemini 等主流满血模型，一个接口接入全球顶尖 AI 大模型，各大模型价格低至 1 折起，支持企业级高并发、正式合同、对公打款与开票服务，适合 AI 编程、Agent 开发、业务系统集成等多种场景！<a href="https://apinebula.cc/ref/IiCBg1nu">使用此链接注册</a>并在充值时填写「PLUSPLUS」优惠码可享九折优惠！</td>
   </tr>
   <tr>
     <td align="center">
@@ -479,7 +479,15 @@ API Key 只保存在本机，界面里只显示打码后的样子；提交反馈
 <details>
   <summary><strong>增强功能可以关闭吗？官方应用更新后还能用吗？</strong></summary>
 
-可以分别关闭，也可以关闭「启用内置拓展」总开关。Codex++ 依赖官方桌面应用的页面结构、CDP 和本地数据格式；官方应用更新后，部分功能可能需要跟随适配。修改供应商配置或会话数据前，请保留备份。
+可以分别关闭，也可以关闭「启用内置拓展」总开关。只用「第三方模型 + 启动管理」、长期关着增强是受支持的用法：
+
+- **照常可用**：供应商与模型目录（写进 `config.toml` 的 `model_catalog_json`，官方 Codex 启动时自己读）、协议转换与本地服务、官方登录 + 第三方模型、MCP 与 Skills、用量统计、多开与启动管理。需要本地代理的供应商，Codex++ 仍会在启动时拉起本地代理，但不往 Codex 页面里注入任何脚本。
+- **会少的**：Codex 窗口里的界面增强，例如模型选择器热刷新与按供应商分组、悬停删除会话、导出 Markdown、容量错误自动重试、Codex 里的「Codex++」设置页和拓展、桌宠等。关着增强时，在 Codex++ 里增删模型后要重启一次 Codex，模型列表才会更新。
+- **从开始菜单 / 程序坞直接打开官方 Codex 也能用**：聚合模式下只要 Codex++ 在运行（本地服务在监听）即可；直连且不需要本地代理的供应商，退出 Codex++ 也不受影响。
+
+开着增强觉得卡，可以先关掉占用页面最多的几项：Dream Skin 主题、桌宠等内置拓展、自己装的用户脚本，再看是否改善。
+
+Codex++ 依赖官方桌面应用的页面结构、CDP 和本地数据格式；官方应用更新后，部分功能可能需要跟随适配。修改供应商配置或会话数据前，请保留备份。
 
 </details>
 

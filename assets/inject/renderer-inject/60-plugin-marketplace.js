@@ -562,6 +562,11 @@
     const patch = async () => {
       try {
         const { modules, candidates, sources, discovery } = await loadAppServerRequestCandidates();
+        if (discovery === "rspack") {
+          // rspack 版没有可打补丁的导出实例；插件请求改写在原型补丁的 sendRequest 里一并处理。
+          pluginMarketplaceRequestPatchDisabled = true;
+          return;
+        }
         let patchedCount = 0;
         for (const candidate of candidates) {
           if (patchPluginMarketplaceRequestClient(candidate)) patchedCount += 1;
@@ -832,8 +837,18 @@
     const values = Object.values(module || {});
     const getters = values.filter((value) => {
       if (typeof value !== "function") return false;
-      const source = Function.prototype.toString.call(value);
-      return source.includes("AppServerManager RPC is not connected") && /\.forHost\(/.test(source);
+      let source = "";
+      try {
+        source = Function.prototype.toString.call(value);
+      } catch {
+        return false;
+      }
+      if (!/\.forHost\(/.test(source)) return false;
+      if (source.includes("AppServerManager RPC is not connected")) return true;
+      // 26.1201（rspack）：getter(scope, hostId) 先 forHost，失败时报 unavailable for hostId，返回跨进程 RPC stub。
+      // 模块袋里还有别的大函数带这句报错，按参数个数和体量收窄，避免盲调。
+      return value.length === 2 && source.length < 4000
+        && source.includes("AppServerManager RPC is unavailable for hostId:");
     });
     if (!getters.length) return null;
     for (const row of sessionRows(true)) {
@@ -1198,6 +1213,7 @@
         resumeSessionId: "",
         userScrollIntentUntil: 0,
         userCancelledRestoreSessionId: "",
+        turnActive: Object.create(null),
       };
     }
     return window.__codexThreadScrollRuntime;
@@ -1236,6 +1252,48 @@
 
   function userScrollIntentActive() {
     return finiteNonNegativeNumber(threadScrollRuntime().userScrollIntentUntil) > Date.now();
+  }
+
+  function codexEventThreadKey(params) {
+    const raw = params?.threadId ?? params?.conversationId ?? params?.thread_id ?? params?.conversation_id;
+    return typeof raw === "string" || typeof raw === "number" ? validThreadScrollSessionKey(String(raw)) : "";
+  }
+
+  function markThreadScrollTurnActive(key) {
+    const k = validThreadScrollSessionKey(key) || currentThreadScrollSessionId();
+    if (!k) return;
+    const runtime = threadScrollRuntime();
+    runtime.turnActive = runtime.turnActive || Object.create(null);
+    runtime.turnActive[k] = Date.now() + codexThreadScrollStreamGraceMs;
+  }
+
+  function clearThreadScrollTurnActive(key) {
+    const k = validThreadScrollSessionKey(key) || currentThreadScrollSessionId();
+    if (!k) return;
+    const runtime = threadScrollRuntime();
+    if (runtime.turnActive) runtime.turnActive[k] = 0;
+  }
+
+  function threadScrollTurnActive(key) {
+    const k = validThreadScrollSessionKey(key) || currentThreadScrollSessionId();
+    const expiry = k ? threadScrollRuntime().turnActive?.[k] : 0;
+    return finiteNonNegativeNumber(expiry) > Date.now();
+  }
+
+  // 新 turn 开始时清掉该会话残留的恢复定时器与恢复锁：短回合内结束的上一轮回复
+  // 可能还挂着未触发的延迟恢复，若不清会在新 turn 中途把页面拽回旧位置。
+  function clearThreadScrollRestoreForTurnStart(key) {
+    const k = validThreadScrollSessionKey(key);
+    if (!k) return;
+    if (window.__codexThreadScrollRestoreTimersKey === k) {
+      window.__codexThreadScrollRestoreRevision = (window.__codexThreadScrollRestoreRevision || 0) + 1;
+      clearThreadScrollRestoreTimers();
+    }
+    if (threadScrollRuntime().restoreLock?.sessionId === k) clearThreadScrollRestoreLock();
+    // captureThreadScrollNavigation 排队的 syncTimers 带 forceRestore，会在新 turn 中途重建恢复锁；
+    // 递增版本号让未触发的定时器失效，并直接清掉排队队列。
+    window.__codexThreadScrollSyncRevision = (window.__codexThreadScrollSyncRevision || 0) + 1;
+    clearThreadScrollSyncTimers();
   }
 
   function threadScrollRestoreCancelledForSession(sessionId = threadScrollRuntime().activeSessionId) {
@@ -1358,6 +1416,9 @@
     const runtime = threadScrollRuntime();
     const lock = currentThreadScrollRestoreLock();
     if (!lock || !threadScrollRestoreEnabled()) return false;
+    // 模型回答期间放行原生“跟随输出滚到底部”，避免恢复定位与流式输出互相拉扯（issue #3611）。
+    // 用 lock.sessionId 查询，避免切会话瞬间 DOM 未切换时查到旧会话的 turn 状态。
+    if (threadScrollTurnActive(lock.sessionId)) return false;
     const guardScroller = threadScrollGuardScroller(scroller);
     if (runtime.applyingRestore || !guardScroller) return false;
     const targetTop = threadScrollTargetTop(guardScroller, lock);
@@ -1388,6 +1449,9 @@
     const runtime = threadScrollRuntime();
     const lock = currentThreadScrollRestoreLock();
     if (runtime.applyingRestore || !lock || !element) return false;
+    // 模型回答期间不拦截原生的 scrollIntoView（流式输出依赖它跟随新内容，issue #3611）。
+    // 用 lock.sessionId 查询，避免切会话瞬间 DOM 未切换时查到旧会话的 turn 状态。
+    if (threadScrollTurnActive(lock.sessionId)) return false;
     const activeScroller = threadScrollGuardScroller(runtime.activeScroller) || threadScrollGuardScroller(currentThreadScroller());
     if (!activeScroller || element === activeScroller || !activeScroller.contains?.(element)) return false;
     if (threadScrollIsReversed(activeScroller) && shouldBlockThreadScrollAutobottom(activeScroller, 0)) return true;
@@ -1549,6 +1613,9 @@
     const lock = activeThreadScrollRestoreLock(key);
     const entry = lock || readThreadScrollEntries()[key];
     if (!entry) return;
+    // 模型正在回答期间对该会话彻底放手（含 atBottom 旧格式记录）：
+    // 无论记录是否“在底部”，插件都不与原生流式输出滚动抢控制权（issue #3611）。
+    if (threadScrollTurnActive(key)) return;
     const scroller = currentThreadScroller();
     if (!scroller) return;
     bindThreadScrollListener(scroller);
@@ -1573,6 +1640,11 @@
     clearThreadScrollRestoreTimers();
     const key = validThreadScrollSessionKey(sessionId);
     if (!threadScrollRestoreEnabled() || !key || userScrollIntentActive() || threadScrollRestoreCancelledForSession(key)) return;
+    // 模型回答期间直接清锁返回，避免延迟同步在流式输出中途重建 3.2s 恢复锁（issue #3611）。
+    if (threadScrollTurnActive(key)) {
+      clearThreadScrollRestoreLock();
+      return;
+    }
     const entry = readThreadScrollEntries()[key];
     if (!entry) {
       clearThreadScrollRestoreLock();
@@ -1581,6 +1653,7 @@
     startThreadScrollRestoreLock(key, entry);
     const restoreRevision = (window.__codexThreadScrollRestoreRevision || 0) + 1;
     window.__codexThreadScrollRestoreRevision = restoreRevision;
+    window.__codexThreadScrollRestoreTimersKey = key;
     window.__codexThreadScrollRestoreTimers = codexThreadScrollRestoreDelaysMs.map((delay) => setTimeout(() => {
       if (window.__codexThreadScrollRestoreRevision !== restoreRevision) return;
       restoreThreadScrollPosition(key);
@@ -2020,6 +2093,39 @@
     }) || null;
   }
 
+  // 把宿主服务包成旧版状态 API 的调用形状：call(method, { params: { key, value } })。
+  // 宿主服务的成员是 RPC stub，返回的操作对象可能带 Symbol.dispose，用完释放。
+  function codexStateCallFromHostServices(host) {
+    const state = host?.applicationState;
+    const settings = host?.settings;
+    if (typeof state?.read !== "function" || typeof state?.write !== "function") return null;
+    const settle = async (operation) => {
+      try {
+        return await operation;
+      } finally {
+        try { operation?.[Symbol.dispose]?.(); } catch {}
+      }
+    };
+    return async (method, request) => {
+      const key = request?.params?.key;
+      const value = request?.params?.value;
+      switch (method) {
+        case "get-global-state":
+          return await settle(state.read(key));
+        case "set-global-state":
+          return await settle(state.write(key, value));
+        case "get-setting": {
+          const all = await settle(settings.readAll());
+          return { value: all?.values?.[key] };
+        }
+        case "set-setting":
+          return await settle(settings.write(key, value));
+        default:
+          throw new Error(`Codex 宿主服务不支持状态方法 ${method}`);
+      }
+    };
+  }
+
   async function codexStateApi() {
     codexStateApiPromise = codexStateApiPromise || (async () => {
       const errors = [];
@@ -2034,6 +2140,15 @@
         } catch (error) {
           errors.push(`${assetPrefix}: ${error?.message || String(error)}`);
         }
+      }
+      // rspack 版（26.1201+）不再有 get-global-state 状态函数，全局状态改由宿主服务
+      // applicationState 读写（原生同样是 read(key) -> { value }、write(key, value) -> { success }）。
+      try {
+        const call = codexStateCallFromHostServices(await codexHostServices());
+        if (call) return call;
+        errors.push("host services: applicationState unavailable");
+      } catch (error) {
+        errors.push(`host services: ${error?.message || String(error)}`);
       }
       throw new Error(`Codex 状态 API 不可用 (${errors.join("; ")})`);
     })();
