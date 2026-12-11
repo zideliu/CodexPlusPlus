@@ -656,7 +656,8 @@ mod runtime {
         let result = output(program, args)?;
         if !result.status.success() {
             bail!(
-                "更新命令失败 {program}：{}",
+                "更新命令失败 {program}（{}）：{}",
+                result.status,
                 String::from_utf8_lossy(&result.stderr).trim()
             );
         }
@@ -1347,7 +1348,16 @@ mod runtime {
         let binary = path.join("Contents/MacOS").join(spec.executable);
         fs::create_dir_all(binary.parent().unwrap())?;
         fs::create_dir_all(path.join("Contents/Resources/nested"))?;
-        fs::copy("/usr/bin/true", &binary)?;
+        // Apple 平台二进制的架构与签名策略随系统镜像变化；此处只需普通原生 Mach-O。
+        // 源文件留在临时 app 外，避免改变后面要验证的 bundle 资源。
+        let source = tempfile::Builder::new()
+            .suffix(".c")
+            .tempfile_in(path.parent().context("测试 app 缺少父目录")?)?;
+        fs::write(source.path(), "int main(void) { return 0; }\n")?;
+        checked(
+            "/usr/bin/clang",
+            &[source.path().as_os_str(), "-o".as_ref(), binary.as_os_str()],
+        )?;
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
         fs::write(
             path.join("Contents/Resources/test.dat"),
