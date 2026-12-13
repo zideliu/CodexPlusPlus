@@ -50,6 +50,7 @@ function layoutHarness(zoom = 1) {
     removeEventListener(_event: string, listener: () => void) { listeners.delete(listener); },
   };
   const document = {
+    documentElement: { setAttribute() {}, removeAttribute() {} },
     querySelector: (selector: string) => nodes[selector] ?? null,
     querySelectorAll: (selector: string) => selector === "[data-app-shell-titlebar]"
       ? [...titlebars, ...(nodes[selector] ? [nodes[selector]] : [])]
@@ -158,10 +159,29 @@ it("keeps the native sidebar in a no-rail titlebar shell", () => {
 
     h.nodes["[data-app-shell-surface-backing]"].rect.left = 0;
     add("[data-sidebar-navigation-root]", { left: 0, top: 40, width: 258, height: 760, right: 258 });
+    // 无图标栏新外壳下侧栏收起时（backing 从 0 起、frame 非展开态），aside 仍保持原宽布局，
+    // overlay 必须贴齐窗口左边缘，不能留出一整列空白。
     h.position(h.overlay);
-    assert.equal(h.overlay.style.left, `${320 / zoom}px`);
+    assert.equal(h.overlay.style.left, "0px", "no rail + collapsed sidebar: fill from left edge without leaving a blank gap");
     assert.equal(h.overlay.dataset.codexPlusSidebar, "detached");
     assert.equal(h.overlay.style.values.get("--codex-plus-native-peek-width"), undefined);
+
+    // 若外壳显式声明侧栏处于展开态，即便 backing 从 0 铺满也保守保留原生宽侧栏。
+    add("[data-app-shell-frame]", { left: 0, top: 0, width: 1000, height: 800, right: 1000 }, {
+      getAttribute: (name: string) => (name === "data-app-shell-sidebar-open" ? "true" : null),
+    });
+    h.position(h.overlay);
+    assert.equal(h.overlay.style.left, `${320 / zoom}px`, "explicitly open no-rail sidebar stays visible");
+    assert.equal(h.overlay.dataset.codexPlusSidebar, "detached");
+
+    // 显式收起态时即便 backing 未重置也不留白。
+    h.nodes["[data-app-shell-surface-backing]"].rect.left = 320;
+    add("[data-app-shell-frame]", { left: 0, top: 0, width: 1000, height: 800, right: 1000 }, {
+      getAttribute: (name: string) => (name === "data-app-shell-sidebar-open" ? "false" : null),
+    });
+    h.position(h.overlay);
+    assert.equal(h.overlay.style.left, "0px", "explicitly collapsed no-rail sidebar leaves no gap");
+    assert.equal(h.overlay.dataset.codexPlusSidebar, "detached");
   }
 });
 
@@ -373,6 +393,7 @@ it("runs old extension cleanup before replacing a page with either a built-in pa
     const document = { ...h.document, createElement() { throw stop; } };
     const open = new Function("document", "closeCodexPlusPage", "codexPlusModalTab", `
       const codexPlusPageClass = "codex-plus-page-overlay";
+      const navigateCodexPlusPage = () => false;
       ${functionSource("openCodexPlusModal")}
       return openCodexPlusModal;
     `)(document, h.close, (tab: string) => tab);
@@ -408,6 +429,7 @@ it("lights the Codex++ rail entry for its own page and the pages folded into it,
   }));
   const ids = ["home", "extensions", "sponsor", "provider", "remote", "weixin", "tasks"];
   const document = {
+    querySelectorAll: () => [],
     getElementById: (id: string) => {
       assert.equal(id, "sidebar", "retired plugin navigation must not be queried");
       return { querySelector: () => buttons[0] };
@@ -476,16 +498,17 @@ it("replaces version 31 styles with bounded panel geometry and keeps reinjection
   assert.match(pageRules, /bottom: var\(--codex-plus-page-bottom, 0px\)/);
   assert.match(pageRules, /border-radius: var\(--codex-plus-page-radius, 0px\) var\(--codex-plus-page-radius-end, var\(--codex-plus-page-radius, 0px\)\)/);
   assert.match(pageRules, /height: calc\(100vh \/ var\(--codex-plus-zoom, 1\) - var\(--codex-plus-page-top, 0px\) - var\(--codex-plus-page-bottom, 0px\)\)/);
-  // 标题栏抬到页面之上（仍低于弹窗）；让出的那条不声明 no-drag，窗口照样能拖。
-  assert.match(existing!.textContent!, /\[data-app-shell-titlebar\] \{\s*z-index: 2147482001 !important;/);
+  // 只有旧外壳的 body 覆盖页沿用旧层级。
+  assert.match(pageRules, /z-index: 2147482000;/);
+  assert.match(existing!.textContent!, /\.codex-plus-page-overlay\[data-codex-plus-workspace-page\] \{[^}]*position: absolute;[^}]*z-index: 1;\s*width: auto;\s*height: auto;/);
   // Chromium 把写出来的 none 算成 no-drag（会盖掉标题栏拖动区），必须用 initial。
   assert.match(existing!.textContent!, /\[data-codex-plus-titlebar="inset"\] > \.codex-plus-modal-content \{\s*-webkit-app-region: initial;/);
   assert.doesNotMatch(existing!.textContent!, /-webkit-app-region: none/);
   // 侧栏展开：有左栏的页面整块透明、左栏对齐原生侧栏，原生会话列表与页面内容藏起来，标题栏照常显示。
   assert.match(existing!.textContent!, /\[data-codex-plus-sidebar="open"\]:has\(:is\(\.codex-plus-page-nav, \.codex-plus-provider-sidebar, \.codex-plus-task-sidebar\)\) \{\s*border-radius: 0 !important;\s*background: transparent !important;/);
   assert.match(existing!.textContent!, /\[data-codex-plus-sidebar="open"\] :is\(\.codex-plus-page-nav, \.codex-plus-provider-sidebar, \.codex-plus-task-sidebar\) \{[^}]*width: var\(--codex-plus-native-sidebar-width\) !important;/);
-  assert.match(existing!.textContent!, /html:has\([^)]*\[data-codex-plus-sidebar="open"\]\) :is\(\[data-sidebar-navigation-root\], \[data-app-shell-active-page\]\) \{\s*visibility: hidden !important;/);
-  assert.match(existing!.textContent!, /html:has\([^)]*\[data-codex-plus-sidebar="open"\]\) \[data-app-shell-titlebar\] \{\s*visibility: visible !important;/);
+  assert.match(existing!.textContent!, /html\[data-codex-plus-page-open\] \[data-app-shell-active-page="true"\] \{\s*visibility: hidden !important;/);
+  assert.match(existing!.textContent!, /html\[data-codex-plus-page-sidebar="open"\] \[data-sidebar-navigation-root\] \{\s*visibility: hidden !important;/);
   // 侧栏收起：左栏是悬浮卡片（位置、圆角、底色照原生悬浮侧栏），平时藏着，data-codex-plus-nav-peek 时浮出。
   const floating = existing!.textContent!.match(/\[data-codex-plus-sidebar="floating"\] \.codex-plus-modal-content > \.codex-plus-page-layout > \.codex-plus-page-nav \{([^}]+)\}/)![1];
   assert.match(floating, /position: absolute;/);
@@ -495,8 +518,8 @@ it("replaces version 31 styles with bounded panel geometry and keeps reinjection
   assert.match(floating, /background: var\(--app-shell-sidebar-popover-background, var\(--codex-plus-nav-bg\)\) !important;/);
   assert.match(floating, /visibility: hidden;\s*pointer-events: none;/);
   assert.match(existing!.textContent!, /\[data-codex-plus-sidebar="floating"\]\[data-codex-plus-nav-peek="true"\] \.codex-plus-modal-content > \.codex-plus-page-layout > \.codex-plus-page-nav \{\s*opacity: 1;\s*transform: none;\s*visibility: visible;\s*pointer-events: auto;/);
-  // 原生自己的悬浮侧栏浮在页面之上。
-  assert.match(existing!.textContent!, /html\[data-codex-plus-page-open\]:has\(\[data-sidebar-navigation-root\]\[class\*="sidebar-popover-background"\]\) aside\.app-shell-left-panel \{\s*z-index: 2147482002 !important;/);
+  // 原生自己的悬浮侧栏按宿主层级绘制。
+  assert.match(existing!.textContent!, /html:has\(body > \.codex-plus-page-overlay:not\(\[data-codex-plus-workspace-page\]\)\):has\([^{}]+\) aside\.app-shell-left-panel \{\s*z-index: 2147482002/);
   assert.match(existing!.textContent!, /\[data-codex-plus-surface="native"\] \{\s*--codex-plus-bg-primary: var\(--codex-plus-shell-surface\) !important;\s*--codex-plus-settings-page-bg: var\(--codex-plus-shell-surface\) !important;\s*--codex-plus-nav-bg: var\(--codex-plus-shell-surface\) !important;/);
   const modalRules = existing!.textContent!.match(/\.codex-plus-modal-overlay\s*\{([^}]+)\}/)![1];
   assert.match(modalRules, /height: calc\(100vh \/ var\(--codex-plus-zoom, 1\)\)/);

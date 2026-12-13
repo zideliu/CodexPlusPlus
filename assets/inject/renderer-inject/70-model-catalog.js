@@ -1269,12 +1269,11 @@
       return codexThreadModelRequestState(String(params.method), params.params, result);
     }
     const requestMethod = String(method || "");
+    // thread/fork 的 params.threadId 是父会话 ID，新分叉会话 ID 只在 result 里（#3615）。
     const threadId = String(
-      params?.threadId
-      || params?.conversationId
-      || result?.thread?.id
-      || result?.threadId
-      || ""
+      requestMethod === "thread/fork"
+        ? (result?.thread?.id || result?.threadId || "")
+        : (params?.threadId || params?.conversationId || result?.thread?.id || result?.threadId || "")
     ).trim();
     const model = String(params?.collaborationMode?.settings?.model
       || params?.model || result?.model || result?.thread?.model || "").trim();
@@ -1313,6 +1312,12 @@
 
   const codexColdResumeContexts = new WeakMap();
 
+  function codexThreadContextConfig(config, context) {
+    // 原生只在加载线程时读取卸载延迟。最后一个订阅退出且线程空闲后即可卸载，
+    // 否则下次改窗口要等默认的 60 秒；热 resume 时再传此项已无效。
+    return { thread_unload_delay_secs: 0, ...config, ...context.config };
+  }
+
   async function prepareCodexThreadContextStart(method, params, hostId, originalSendRequest = null) {
     if (hostId !== "local" || !codexPerModelContextEnabled()) return params;
     if (method === "send-cli-request-for-host" && params?.method) {
@@ -1328,8 +1333,10 @@
       return nested === params.params ? params : { ...params, params: nested };
     }
     if (["thread/start", "thread/fork"].includes(method)) {
+      // 原生继承分支禁止同时传 config；其父会话已持有上下文快照。
+      if (method === "thread/fork" && params?.experimentalPredictionMode === true) return params;
       const context = await codexThreadRuntimeContext(params);
-      return context ? { ...params, config: { ...params.config, ...context.config } } : params;
+      return context ? { ...params, config: codexThreadContextConfig(params.config, context) } : params;
     }
     // #3555：重启后用户点开旧会话，原生先发不带 config 的冷 thread/resume 把线程加载成 idle；
     // 若未在冷打开时一并写入上下文配置，随后的首轮发送（尤其在未观测到 tokenUsage 或有会话覆盖时）
@@ -1337,7 +1344,7 @@
     if (method === "thread/resume" && typeof originalSendRequest === "function"
         && !params?.excludeTurns && !params?.config?.model_context_window) {
       const { threadId } = codexThreadModelRequestState(method, params);
-      if (!threadId || window.__codexPlusThreadContexts?.has(threadId)) return params;
+      if (!threadId) return params;
       try {
         const read = await originalSendRequest(
           "thread/read",
@@ -1345,13 +1352,15 @@
           codexManagedSessionRecoveryOptions(),
         );
         if (read?.thread?.status?.type !== "notLoaded") return params;
+        // 切走后原生线程可能已经卸载，旧签名不能代表本次打开的配置。
+        window.__codexPlusThreadContexts?.delete(threadId);
         const modelHint = String(params?.model || read?.thread?.model || "").trim();
         const context = await codexThreadRuntimeContext(
           modelHint ? { ...params, threadId, model: modelHint } : { ...params, threadId },
           true,
         );
         if (!context) return params;
-        const nextParams = { ...params, config: { ...params.config, ...context.config } };
+        const nextParams = { ...params, config: codexThreadContextConfig(params.config, context) };
         codexColdResumeContexts.set(nextParams, {
           threadId,
           model: context.model,
@@ -1383,13 +1392,21 @@
       return;
     }
     const state = codexThreadModelRequestState(method, params, result);
-    if (!state.threadId || !["thread/start", "thread/fork"].includes(method)
-        || !params?.config?.model_context_window) return;
+    if (!state.threadId || !["thread/start", "thread/fork"].includes(method)) return;
+    const contexts = window.__codexPlusThreadContexts ||= new Map();
+    if (method === "thread/fork" && params?.experimentalPredictionMode === true) {
+      const parentId = String(params?.threadId || params?.conversationId || "").trim();
+      const inherited = parentId ? contexts.get(parentId) : undefined;
+      if (!inherited) return;
+      contexts.set(state.threadId, inherited);
+      if (contexts.size > 256) contexts.delete(contexts.keys().next().value);
+      return;
+    }
+    if (!params?.config?.model_context_window) return;
     const config = {
       model_context_window: params.config.model_context_window,
       model_auto_compact_token_limit: params.config.model_auto_compact_token_limit,
     };
-    const contexts = window.__codexPlusThreadContexts ||= new Map();
     contexts.set(state.threadId, codexThreadContextSignature(config));
     if (contexts.size > 256) contexts.delete(contexts.keys().next().value);
   }
@@ -1490,7 +1507,7 @@
         // 线程尚未加载：直接带 context.config 冷 resume，避免先无参加载再 thread/unsubscribe 等待 60 秒空闲卸载。
         resumeParams = codexThreadReloadParams(threadId, read.thread, { ...params, model: context.model });
         if (read.thread?.modelProvider) resumeParams.modelProvider = read.thread.modelProvider;
-        resumeParams.config = { ...resumeParams.config, ...context.config };
+        resumeParams.config = codexThreadContextConfig(resumeParams.config, context);
         resumeParams = applyCodexRemoteSessionProviderOverride("thread/resume", resumeParams);
         resumeParams = applyCodexManagedSessionConnection("thread/resume", resumeParams, "local");
         contexts.delete(threadId);
@@ -1504,7 +1521,7 @@
         }
         resumeParams = codexThreadReloadParams(threadId, current, { ...params, model: context.model });
         resumeParams.modelProvider = current.modelProvider;
-        resumeParams.config = { ...resumeParams.config, ...context.config };
+        resumeParams.config = codexThreadContextConfig(resumeParams.config, context);
         resumeParams = applyCodexRemoteSessionProviderOverride("thread/resume", resumeParams);
         resumeParams = applyCodexManagedSessionConnection("thread/resume", resumeParams, "local");
         contexts.delete(threadId);
