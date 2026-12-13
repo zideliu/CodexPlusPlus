@@ -1,0 +1,45 @@
+name: Recover personal macOS runner capacity
+
+on:
+  workflow_run:
+    workflows: ["Build macOS (no ads)"]
+    branches: [personal-macos]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: personal-macos-recovery-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: >-
+      github.repository == 'zideliu/CodexPlusPlus' &&
+      github.event.repository.default_branch == 'personal-macos' &&
+      github.ref == 'refs/heads/personal-macos' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 3 &&
+      (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      actions: write
+    steps:
+      # Only trusted default-branch code runs with the recovery token.
+      - uses: actions/checkout@v4
+        with:
+          ref: personal-macos
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Test bounded infrastructure recovery
+        run: node --test scripts/tests/personal-macos-retry.test.mjs
+      - name: Retry only runner acquisition failures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/retry-personal-macos.mjs

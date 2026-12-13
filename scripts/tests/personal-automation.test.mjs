@@ -106,6 +106,8 @@ for (const file of [
   ".github/actions/personal-candidate/action.yml",
   "scripts/installer/macos/build-personal-target.sh",
   "scripts/tests/personal-macos-target.test.mjs",
+  "scripts/retry-personal-macos.mjs",
+  "scripts/tests/personal-macos-retry.test.mjs",
 ]) {
   test(`upstream changes to ${file} require review`, () => {
     const f = fixture();
@@ -171,6 +173,10 @@ test("the universal macOS release reuses one frontend build and waits for both a
   assert.match(native, /matrix:/);
   assert.match(native, /x86_64-apple-darwin/);
   assert.match(native, /aarch64-apple-darwin/);
+  assert.match(native, /target: x86_64-apple-darwin\s+runner: macos-15-intel/);
+  assert.match(native, /target: aarch64-apple-darwin\s+runner: macos-15(?:\s|$)/);
+  assert.match(native, /runs-on: \$\{\{ matrix.runner \}\}/);
+  for (const name of ["regression", "package"]) assert.match(job(name), /runs-on: macos-15-intel/);
   assert.match(job("package"), /UNIVERSAL_SKIP_BUILD[=:]\s*["']?1/);
 
   function dependencies(name) {

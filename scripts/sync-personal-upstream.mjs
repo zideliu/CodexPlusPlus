@@ -11,6 +11,8 @@ const protectedPaths = [
   ".github/actions/personal-candidate/",
   "scripts/installer/macos/build-personal-target.sh",
   "scripts/tests/personal-macos-target.test.mjs",
+  "scripts/retry-personal-macos.mjs",
+  "scripts/tests/personal-macos-retry.test.mjs",
   "scripts/sync-personal-upstream.mjs",
   "scripts/personal-release.mjs",
   "scripts/tests/personal-automation.test.mjs",

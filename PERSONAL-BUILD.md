@@ -1,6 +1,6 @@
 # Personal macOS Build
 
-Created on 2026-11-15 for a personal, ad-free Codex++ build; updated on 2026-12-08.
+Created on 2026-11-15 for a personal, ad-free Codex++ build; updated on 2026-12-13.
 This is an unofficial derivative of BigPizzaV3/CodexPlusPlus, not an OpenAI product.
 The original AGPL-3.0-only license and third-party notices remain in effect.
 
@@ -31,6 +31,17 @@ All frontend checks, no-ads regressions, Rust ad tests, universal compilation an
 before the candidate is pushed to `personal-macos`. There is no force push and personal modifications are not discarded.
 A concurrent branch update also stops publication so a stale build cannot overwrite newer work.
 
+If GitHub cannot assign a hosted macOS runner, a separate recovery workflow can rerun the failed jobs,
+up to three total attempts. Recovery requires a successful prepare job, unexpired source/frontend
+artifacts, the same branch commit and exclusively runner-acquisition failure annotations. It reuses
+the prepared candidate; source conflicts, compiler/test failures and manual cancellations are not retried.
+
+The upstream history rewrite was connected on 2026-12-13 by bridge `2436aa44030e`.
+Its tree matches upstream `bf7c74022c02`, with the previous baseline `25f5d68896dd` and the rewritten
+upstream as parents. The old baseline corresponds to rewritten commit `e1afb8c8aa87`.
+Existing fork history is retained, the working tree includes upstream's sanitized fixture/contact
+content, and future upstream merges again have a common ancestor.
+
 Successful builds receive a unique `v<version>-noads.<run number>` tag and GitHub Release.
 The DMG, `SHA256SUMS.txt`, and `latest.json` are uploaded to a draft first; the Release becomes public only after all uploads are verified.
 Failed syncs/tests/builds preserve the previously published Release. A publication failure may leave a draft for retry.
@@ -59,7 +70,7 @@ This copies notes at publication time; it does not continuously rewrite older Re
 4. After success, download the DMG and `SHA256SUMS.txt` from the repository's Releases page.
    The run's Artifacts section also retains a ZIP for 30 days; Release assets do not have that expiry.
 
-The frontend builds once. Two `macos-15` runners compile the Apple Silicon and Intel release binaries in parallel, each with its own dependency cache. The Apple Silicon build also produces the update checker in the same Cargo invocation. Rust regression tests run alongside both builds. The packaging job combines the two binaries with `lipo` and verifies the ad-hoc signatures and architectures before publication.
+The frontend builds once. Standard `macos-15` and `macos-15-intel` runners compile the Apple Silicon and Intel release binaries in parallel, each with its own dependency cache. The Apple Silicon build also produces and runs the update checker. Rust regression tests and packaging use `macos-15-intel`, reducing demand for ARM runners. The packaging job combines both binaries with `lipo` and verifies the ad-hoc signatures and architectures before publication.
 It does not require Apple developer certificates, notarization credentials, or provider API keys.
 Do not upload application settings, tokens, or local account data to this repository.
 

@@ -49,7 +49,7 @@ jobs:
           node-version: "22"
 
       - name: Test personal automation safeguards
-        run: node --test scripts/tests/personal-automation.test.mjs scripts/tests/personal-macos-target.test.mjs scripts/tests/prepare-sherpa-cache.test.cjs
+        run: node --test scripts/tests/personal-automation.test.mjs scripts/tests/personal-macos-target.test.mjs scripts/tests/personal-macos-retry.test.mjs scripts/tests/prepare-sherpa-cache.test.cjs
 
       - name: Merge upstream candidate without pushing
         id: sync
@@ -131,12 +131,16 @@ jobs:
     name: Build ${{ matrix.target }}
     needs: prepare
     if: needs.prepare.outputs.should_build == 'true'
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        target: [x86_64-apple-darwin, aarch64-apple-darwin]
+        include:
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: aarch64-apple-darwin
+            runner: macos-15
     env:
       TARGET: ${{ matrix.target }}
       CODEX_PLUS_BUILD_VERSION: ${{ needs.prepare.outputs.build_version }}
@@ -195,7 +199,7 @@ jobs:
     name: Rust no-ads and updater tests
     needs: prepare
     if: needs.prepare.outputs.should_build == 'true'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
     env:
       CODEX_PLUS_BUILD_VERSION: ${{ needs.prepare.outputs.build_version }}
@@ -232,7 +236,7 @@ jobs:
     name: Package and verify universal DMG
     needs: [prepare, native]
     if: needs.prepare.outputs.should_build == 'true'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 20
     env:
       CODEX_PLUS_BUILD_VERSION: ${{ needs.prepare.outputs.build_version }}
